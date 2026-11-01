@@ -14,7 +14,7 @@ diesel::table! {
         window_start_ms -> BigInt,
         window_end_ms -> BigInt,
         window_duration_ms -> BigInt,
-        gpio -> Integer,
+        gpio -> Nullable<Integer>,
         count -> Nullable<BigInt>,
         total_count -> Nullable<BigInt>,
         temperature_c -> Nullable<Double>,

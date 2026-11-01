@@ -11,7 +11,7 @@ const help = `Usage: node utils/flash-esp32 --sensor touch|temperature --env DEV
 
 Select firmware/config/<sensor>.<env>.json. Flags override SENSOR_TYPE and FLASH_ENV.
 ESP32_CONFIG_DIR overrides the config directory. No profile fallback.
-Config/env: DISCOVERY_URL, DEVICE_TOKEN, ROOT_CA or ROOT_CA_FILE, REPORT_INTERVAL_SECONDS (default 300).
+Config/env: DISCOVERY_URL, ROOT_CA or ROOT_CA_FILE, REPORT_INTERVAL_SECONDS (default 300).
 Tools: ARDUINO_CLI, ARDUINO_SKETCH, ARDUINO_FQBN.
 Temperature profiles require SENSOR_MODEL (DHT11/DHT22) and SENSOR_PIN. Close the serial monitor before flashing.`;
 function parseArgs(args, env) {
@@ -61,8 +61,6 @@ function loadConfig(configPath, env, sensor = 'touch') {
   const schema = sensor === 'temperature' ? 'temperature' : 'touch_count';
   if (config.SENSOR_TYPE !== undefined && config.SENSOR_TYPE !== schema)
     throw new Error('Config SENSOR_TYPE does not match the selected sensor');
-  const token = setting('DEVICE_TOKEN');
-  if (!token.trim() || /[\x00-\x1f\x7f]/.test(token)) throw new Error('DEVICE_TOKEN must be nonempty without control characters');
   let ca;
   if (env.ROOT_CA !== undefined) ca = env.ROOT_CA;
   else if (env.ROOT_CA_FILE !== undefined) ca = fs.readFileSync(path.resolve(expand(env.ROOT_CA_FILE)), 'utf8');
@@ -70,7 +68,7 @@ function loadConfig(configPath, env, sensor = 'touch') {
   else ca = fs.readFileSync(path.resolve(path.dirname(configPath), expand(setting('ROOT_CA_FILE'))), 'utf8');
   if (typeof ca !== 'string' || !ca.includes('-----BEGIN CERTIFICATE-----') || !ca.includes('-----END CERTIFICATE-----'))
     throw new Error('ROOT_CA must contain a PEM certificate');
-  const values = { DISCOVERY_URL: discovery, SENSOR_TYPE: schema, DEVICE_TOKEN: token, ROOT_CA: ca };
+  const values = { DISCOVERY_URL: discovery, SENSOR_TYPE: schema, ROOT_CA: ca };
   const rawInterval = env.REPORT_INTERVAL_SECONDS ?? config.REPORT_INTERVAL_SECONDS ?? 300;
   const interval = typeof rawInterval === 'number' ? rawInterval : (/^\d+$/.test(rawInterval || '') ? Number(rawInterval) : NaN);
   if (!Number.isInteger(interval) || interval < 5 || interval > 86400)

@@ -75,6 +75,29 @@ fn clean_payload(new: &mut NewDraft, owner: i32, host_id: i32, status: &str) -> 
     Ok(())
 }
 
+// The display byline is separate from submitted_by (ownership). Only a site
+// administrator may override it; metadata must not shadow it during export.
+fn set_author(payload: &mut NewDraft, auth: &AuthContext, host_id: i32,
+    existing: Option<&str>, default_name: &str) {
+    let admin = require_role_for_host(auth, host_id, &[MemberRole::Admin]).is_ok();
+    let author = if admin {
+        payload.author.as_deref().filter(|s| !s.trim().is_empty())
+            .or(existing).unwrap_or(default_name).to_owned()
+    } else {
+        existing.unwrap_or(default_name).to_owned()
+    };
+    payload.author = Some(author);
+    if let Some(JsonField(serde_json::Value::Object(meta))) = payload.meta.as_mut() {
+        meta.remove("author");
+    }
+}
+
+fn author_name(conn: &mut diesel::SqliteConnection, user_id: i32) -> Result<String, AppError> {
+    let user = crate::models::users::get_user(conn, user_id)?;
+    Ok(user.user_details.0.get("display_name").and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty()).unwrap_or(&user.username).to_owned())
+}
+
 async fn get_doc_schema(auth: AuthContext, host: HostContext) -> Result<HttpResponse, AppError> {
     contributor(&auth, host.0.id)?;
     Ok(HttpResponse::Ok().json(&*FRONTEND_SCHEMA))
@@ -82,11 +105,16 @@ async fn get_doc_schema(auth: AuthContext, host: HostContext) -> Result<HttpResp
 
 pub async fn create_draft_api(
     new: web::Json<NewDraft>, auth_context: AuthContext, host: HostContext,
-    domain: web::Data<DraftDomain>,
+    domain: web::Data<DraftDomain>, data: web::Data<AppState>,
 ) -> Result<HttpResponse, AppError> {
     contributor(&auth_context, host.0.id)?;
     let mut new = new.into_inner();
     clean_payload(&mut new, auth_context.user_id, host.0.id, "draft")?;
+    let name = {
+        let mut conn = data.db_conn()?;
+        author_name(&mut conn, auth_context.user_id)?
+    };
+    set_author(&mut new, &auth_context, host.0.id, None, &name);
     Ok(HttpResponse::Ok().json(domain.create_draft(&new)?))
 }
 
@@ -202,6 +230,9 @@ pub async fn update_draft_api(data: web::Data<AppState>, id: web::Path<i32>, aut
     let saved = conn.immediate_transaction::<_, AppError, _>(|conn| {
         let draft = checked_draft(conn, *id, &auth_context, host.0.id, true)?;
         clean_payload(&mut updated, draft.submitted_by, host.0.id, &draft.status)?;
+        let existing = draft.author.as_deref().filter(|s| !s.trim().is_empty());
+        let name = if existing.is_none() { author_name(conn, draft.submitted_by)? } else { String::new() };
+        set_author(&mut updated, &auth_context, host.0.id, existing, &name);
         if updated.doc_type != draft.doc_type.value() {
             return Err(AppError::BadRequest("Content type cannot be changed".into()));
         }
@@ -767,6 +798,25 @@ mod content_permissions_tests {
         draft.title = "  ".into();
         assert!(validate_submission(&draft).is_err());
         assert!(checked_draft(&mut conn, 2, &auth(8, 1, MemberRole::Member), 1, true).is_ok());
+    }
+
+    #[test]
+    fn only_current_site_admin_can_override_author() {
+        for role in [MemberRole::Member, MemberRole::Reviewer] {
+            let mut payload: NewDraft = serde_json::from_value(json!({"doc_type":"post", "title":"Title", "body_md":"Body", "author":"Forged", "meta":{"author":"Hidden forgery"}})).unwrap();
+            set_author(&mut payload, &auth(7, 1, role), 1, None, "Profile Name");
+            assert_eq!(payload.author.as_deref(), Some("Profile Name"));
+            assert!(payload.meta.as_ref().unwrap().0.get("author").is_none());
+            payload.author = Some("Forged again".into());
+            set_author(&mut payload, &auth(7, 1, MemberRole::Reviewer), 1, Some("Original Author"), "Reviewer Name");
+            assert_eq!(payload.author.as_deref(), Some("Original Author"));
+        }
+        let mut payload: NewDraft = serde_json::from_value(json!({"doc_type":"post", "title":"Title", "body_md":"Body", "author":"Chosen Byline"})).unwrap();
+        set_author(&mut payload, &auth(7, 2, MemberRole::Admin), 1, Some("Original"), "Name");
+        assert_eq!(payload.author.as_deref(), Some("Original"));
+        payload.author = Some("Chosen Byline".into());
+        set_author(&mut payload, &auth(7, 1, MemberRole::Admin), 1, Some("Original"), "Name");
+        assert_eq!(payload.author.as_deref(), Some("Chosen Byline"));
     }
 
     #[test]

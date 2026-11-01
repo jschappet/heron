@@ -26,3 +26,4 @@ pub mod entity_merges;
 pub mod entity_types;
 
 //pub mod ledger_views;
+pub mod pantry;

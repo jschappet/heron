@@ -154,7 +154,7 @@ async fn main() -> std::io::Result<()> {
             key,
         )
         .cookie_name(settings.web_config.cookie_name.clone()) // name of the cookie
-        .cookie_secure(false)  // allow local HTTP
+        .cookie_secure(!cfg!(debug_assertions)) // HTTP only for local debug builds
         .cookie_http_only(true)
         .cookie_same_site(SameSite::Lax)
         //.cookie_max_age(Duration::days(30)) // <-- 30-day session

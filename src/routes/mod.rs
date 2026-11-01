@@ -247,6 +247,7 @@ pub fn api_scope(path: &'static str) -> Scope {
         .service(scoped("/celebrate", "celebrate", Some(MemberRole::Public), contribution_event::scope(&RoutePath::new(&[path, "celebrate"]))))
         // Twilio integration example
         .service(scoped("/twilio", "twilio", Some(MemberRole::Public), twilio::scope(&RoutePath::new(&[path, "twilio"]))))
+        .service(scoped("/pantry", "pantry", Some(MemberRole::Member), pantry::scope(&RoutePath::new(&[path, "pantry"]))))
         .service(scoped("/ledger", "ledger", Some(MemberRole::Member), ledger::scope(&RoutePath::new(&[path, "ledger"]))))
         .service(scoped("/iot", "iot", Some(MemberRole::Public), iot::scope(&RoutePath::new(&[path, "iot"]))))
         
@@ -277,3 +278,5 @@ pub fn admin_scope() -> Scope {
 }
 
 
+
+pub mod pantry;

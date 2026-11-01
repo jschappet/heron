@@ -44,7 +44,7 @@ export async function postReports({ url, token, reports, fetchImpl = fetch, prog
   const target = new URL(url);
   if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) throw Error('Use an HTTP(S) endpoint without embedded credentials');
   if (target.pathname === '/') target.pathname = '/api/iot';
-  if (!token?.trim()) throw Error('Set IOT_DEVICE_TOKEN to Heron’s configured device token');
+  if (!token?.trim()) throw Error('Set IOT_DEVICE_TOKEN to a persistent, randomly generated 64-character lowercase hex device token');
   for (const [index, report] of reports.entries()) {
     const response = await fetchImpl(target, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -53,6 +53,7 @@ export async function postReports({ url, token, reports, fetchImpl = fetch, prog
     });
     if (!response.ok) throw Error(`Report ${index + 1}/${reports.length} failed (HTTP ${response.status}). Check the endpoint, host, and device token. Earlier reports remain stored; rerun with the same options to resume safely.`);
     progress(index + 1, reports.length);
+    if (response.status === 202) throw Error("Device enrollment is pending approval. Review the sample at /devices/; retry in three hours or after approval with the same token and report options.");
   }
 }
 

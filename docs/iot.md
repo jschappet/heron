@@ -4,7 +4,10 @@
 
 POST to the existing IoT URL (configured API context followed by `/iot`),
 with `Authorization: Bearer <device token>` and `Content-Type: application/json`.
-Configuration uses `[web_config].iot_device_token` and `iot_storage_dir`.
+Devices generate a persistent 256-bit random token (64 lowercase hex characters).
+Heron stores only its SHA-256 hash, bound to one host and device ID. The legacy
+`iot_device_token` and `iot_storage_dir` settings are no longer used by ingestion.
+See [enrollment and deployment](iot-enrollment.md) for approval and limits.
 Discovery-only requests retain their existing behavior. Touch reports add `reading`:
 
 ```json
@@ -29,23 +32,30 @@ Discovery-only requests retain their existing behavior. Touch reports add `readi
 }
 ```
 
-Startup migrations create `iot_metrics` in SQLite. Rows belong to the host resolved
-by middleware, with device/report IDs, observation and receipt times, window
-values, GPIO, interval count and cumulative count. Both `touch_count` and `temperature` version 1
-are supported. Invalid/unsupported readings return 400. Window duration must match
-unsigned 32-bit elapsed time, including rollover, and be positive. Counts use
-unsigned 32-bit values, matching the firmware.
+Startup migrations preserve historical touch/temperature JSON and allow arbitrary
+schema names (1–80 ASCII letters, digits, `_`, `-`, `.`), positive schema versions
+up to 2,147,483,647, and object-valued `data`. No GPIO or sensor-specific values
+are required. Data is limited to 12 KiB serialized JSON and eight levels below
+its root; the entire HTTP JSON body is limited to 16 KiB. Existing timestamp,
+time-quality and unsigned 32-bit window rollover rules remain enforced.
 
-Success returns 201 with the existing `registration_file` and, for a reading,
-`report_id` and `metric_duplicate`. Repeating the same host/device/report ID and
-reading succeeds without inserting another metric. Changed reading content under
-the same ID returns 409.
+Provisional submissions return 202 with `status: "provisional"`, `report_id`
+when provided, `metric_duplicate`, `sample_recorded`, `sample_count`, and
+`retry_after_seconds: 10800`. Only the first five distinct samples are stored;
+subsequent reports are acknowledged but discarded while waiting for approval.
+Identical retries do not use a sample slot. Changed content reusing a stored
+sample ID returns 409. Discovery-only submissions do not use a slot.
 
-Raw JSON is archived before database persistence. Database failures return 500
-so the device retries; files can therefore exist for unsuccessful requests.
-Retries may create additional raw files, but cannot duplicate metric rows. A 2xx
-response for a reading means both writes succeeded. Historical archived readings
-are not automatically backfilled.
+Approved submissions return 201 with `status: "approved"`, `report_id` when
+provided and `metric_duplicate`. Reports are unique per host/device/report ID;
+identical retries succeed, and different readings under an existing ID return
+409. JSON key order and whitespace do not affect equality; equivalent numeric
+spellings such as `22` and `22.0` compare equal without rounding large integers. No new raw archive files are
+written. The five provisional samples are promoted atomically on approval.
+Historical raw archives remain untouched and are not automatically backfilled.
+
+The following legacy-column query remains useful for historical records. New
+reports use `reading_json`; specialized columns are retained but no longer filled.
 
 Example query (bind the actual host and device):
 
@@ -102,8 +112,8 @@ and [ESP32 installation](https://docs.espressif.com/projects/arduino-esp32/en/la
 
 ## Reading devices and metrics
 
-Both GET routes use the same bearer token as POST and are scoped to the request's
-host. Prefix the paths below with the configured API context, if any.
+Both GET routes require an active browser session with Member, Reviewer, or Admin
+access to the request's host. Device tokens are upload-only. Prefix the paths below with the configured API context, if any.
 
 - `GET /iot/devices` returns `{"devices": [...]}` with `device_id`, `name`,
   `sensor_url`, and `last_seen_unix` for each device. The sensor URL points to the
@@ -141,7 +151,7 @@ Actual config files are ignored by Git; examples are tracked. The old
 `firmware/config.local.json` is retained but no longer used by the script.
 
 Each config provides `DISCOVERY_URL` (full HTTPS endpoint including path),
-`DEVICE_TOKEN`, and either `ROOT_CA_FILE` (relative to the config file) or
+either `ROOT_CA_FILE` (relative to the config file) or
 `ROOT_CA` (inline PEM text). Environment variables with those names may override
 the selected file's values. Environment certificate paths are relative to the
 current directory. `ESP32_CONFIG_DIR` overrides the config directory; the selected
@@ -168,7 +178,7 @@ forwards to Node for compatibility. Run its tests with
 Wi-Fi provisioning, HTTPS discovery, device/boot identity, and retry workflow.
 Install Adafruit's DHT sensor library and Adafruit Unified Sensor (already present
 on this development machine). Create `firmware/config/temperature.dev.json` from
-its example and set the actual endpoint/token/CA, `SENSOR_MODEL` (`DHT11` or `DHT22`),
+its example and set the actual endpoint/CA, `SENSOR_MODEL` (`DHT11` or `DHT22`),
 and `SENSOR_PIN` (actual data GPIO). The example leaves the pin null intentionally;
 compilation fails until it is supplied. Both hardware settings can also be supplied
 as environment variables. These pins target an original ESP32, like the touch board.
@@ -266,7 +276,7 @@ home page also displays queue health. GPIO2 stays low; there is no heartbeat bli
 Run `node --test utils/flash-esp32/index.test.js` for flasher configuration checks.
 Build/run `firmware/tests/report-ring.cpp` with a C++17 compiler for FIFO,
 overflow, interrupted metadata commits, reopen, timestamp freezing, corruption,
-and segmented file tests. Run `cargo test services::iot_metrics` for ingestion.
+and segmented file tests. Run `cargo test iot --lib` for ingestion and enrollment.
 Compile both sketches with the flasher's `--compile-only` option.
 
 Hardware acceptance remains necessary: start with the default partition layout,
@@ -300,8 +310,9 @@ Preview without writing data or supplying credentials:
 node utils/dummy-sensor.mjs --dry-run
 ```
 
-To seed the Workshop host through local Heron, set `IOT_DEVICE_TOKEN` in your shell
-to the value of `[web_config].iot_device_token`, then run:
+To seed the Workshop host through local Heron, create a random 64-character hex
+`IOT_DEVICE_TOKEN` once and keep it for subsequent runs. The first submission
+creates a provisional device; approve it in Workshop at `/devices/`, then rerun:
 
 ```sh
 node utils/dummy-sensor.mjs \
@@ -318,7 +329,7 @@ stops at the first failure. It does not follow redirects with the token.
 Options include `--days`, `--interval` (minutes), `--device-id`, `--seed`, and
 `--end` (ISO timestamp). The run prints its end time; repeat with that exact
 `--end` and the same options to reuse report IDs and avoid duplicate metric rows.
-Retries can still create additional raw archive files. A new end time or seed
+Retries do not create raw archive files. A new end time or seed
 creates a new dataset. Each successful request writes a real metric and archive
 file; there is no automatic cleanup.
 

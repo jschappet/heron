@@ -5,6 +5,12 @@ root = "../regen-skagit/dist"
 api_host = "regenerateskagit.org"
 
 [[dev_sites]]
+hostname = "dev.regenerateskagit.org"
+root = "../regen-skagit/dist"
+api_host = "regenerateskagit.org"
+
+
+[[dev_sites]]
 hostname = "revillage.localhost"
 root = "../revillage-society/dist"
 api_host = "revillagesociety.org"
