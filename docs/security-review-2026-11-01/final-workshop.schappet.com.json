@@ -1,0 +1,84 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "@11ty/eleventy": {
+      "name": "@11ty/eleventy",
+      "severity": "moderate",
+      "isDirect": true,
+      "via": [
+        "@11ty/recursive-copy"
+      ],
+      "effects": [],
+      "range": ">=3.1.5",
+      "nodes": [
+        "node_modules/@11ty/eleventy"
+      ],
+      "fixAvailable": true
+    },
+    "@11ty/recursive-copy": {
+      "name": "@11ty/recursive-copy",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        "minimatch"
+      ],
+      "effects": [
+        "@11ty/eleventy"
+      ],
+      "range": ">=4.0.4",
+      "nodes": [
+        "node_modules/@11ty/recursive-copy"
+      ],
+      "fixAvailable": true
+    },
+    "minimatch": {
+      "name": "minimatch",
+      "severity": "moderate",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1244012,
+          "name": "minimatch",
+          "dependency": "minimatch",
+          "title": "minimatch has potential denial of service via globparts amplification",
+          "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+          "severity": "moderate",
+          "cwe": [
+            "CWE-405"
+          ],
+          "cvss": {
+            "score": 0,
+            "vectorString": null
+          },
+          "range": "<11.0.1"
+        }
+      ],
+      "effects": [
+        "@11ty/recursive-copy"
+      ],
+      "range": "<11.0.1",
+      "nodes": [
+        "node_modules/minimatch"
+      ],
+      "fixAvailable": true
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 3,
+      "high": 0,
+      "critical": 0,
+      "total": 3
+    },
+    "dependencies": {
+      "prod": 1,
+      "dev": 168,
+      "optional": 23,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 168
+    }
+  }
+}

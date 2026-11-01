@@ -1,4 +1,4 @@
-FROM rust:1.92.0 AS builder
+FROM rust:1.98.1 AS builder
 WORKDIR /usr/src/app
 
 # Install system deps early (cached)
@@ -14,7 +14,7 @@ COPY diesel.toml ./
 
 # Create a dummy main to compile dependencies
 RUN mkdir src && echo "fn main() {}" > src/main.rs
-RUN cargo build --release
+RUN cargo build --locked --release
 RUN rm -rf src
 
 # Now copy real source
@@ -25,6 +25,6 @@ COPY alpine.min.js ./alpine.min.js
 COPY templates ./templates
 
 # Build actual binary
-RUN cargo build --release
+RUN cargo build --locked --release
 
 
