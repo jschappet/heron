@@ -1,5 +1,7 @@
 use crate::{schema::{entities, entity_aliases, entity_users}, types::JsonField};
 use diesel::prelude::*;
+use crate::models::draft_graph::PUBLIC_ENTITY;
+use diesel::{dsl::sql, sql_types::Bool};
 use diesel::sqlite::SqliteConnection;
 use serde::{Deserialize, Serialize};
 use chrono::NaiveDateTime;
@@ -85,14 +87,14 @@ pub fn create_entity(
 }
 
 pub fn get_entities(conn: &mut SqliteConnection) -> QueryResult<Vec<Entity>> {
-    entities::table.select(Entity::as_select()).load(conn)
+    entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).select(Entity::as_select()).load(conn)
 }
 
 pub fn get_entity(
     conn: &mut SqliteConnection,
     entity_id: &str,
 ) -> QueryResult<Entity> {
-    entities::table.find(entity_id).first(conn)
+    entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(entity_id).first(conn)
 }
 
 pub fn update_entity(
@@ -100,18 +102,18 @@ pub fn update_entity(
     entity_id: &str,
     updated: &NewEntity,
 ) -> QueryResult<Entity> {
-    diesel::update(entities::table.find(entity_id))
+    diesel::update(entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(entity_id))
         .set(updated)
         .execute(conn)?;
 
-    entities::table.find(entity_id).first(conn)
+    entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(entity_id).first(conn)
 }
 
 pub fn delete_entity(
     conn: &mut SqliteConnection,
     entity_id: &str,
 ) -> QueryResult<usize> {
-    diesel::delete(entities::table.find(entity_id)).execute(conn)
+    diesel::delete(entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(entity_id)).execute(conn)
 }
 
 

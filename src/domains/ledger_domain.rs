@@ -68,7 +68,7 @@ impl LedgerDomain {
 
     pub fn get_entity(&self, id: &str) -> Result<Entity, AppError> {
         let mut conn = self.conn()?;
-        LedgerService::get_entity(&mut conn, id).map_err(|e| AppError::User(e.to_string()))
+        LedgerService::get_entity(&mut conn, id)
     }
 
     pub fn get_all_entities(&self, host_id: i32) -> Result<Vec<Entity>, AppError> {
@@ -147,8 +147,7 @@ impl LedgerDomain {
 
     pub fn resolve_or_create_entity(&self, input: i32, host: i32) -> Result<String, AppError> {
         let mut conn = self.conn()?;
-        let id = LedgerService::get_user_entity_id(&mut conn, host, input).unwrap();
-        Ok(id)
+        LedgerService::get_user_entity_id(&mut conn, host, input)
     }
 
     pub fn merge_entities(

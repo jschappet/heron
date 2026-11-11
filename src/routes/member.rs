@@ -30,6 +30,8 @@ pub async fn member_flows(domain: web::Data<MemberDomain>,
 
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
+        .configure(|cfg| super::member_ledger_summary::configure(cfg, path))
+        .configure(|cfg| super::member_feed::configure(cfg, path))
         .service(register(
             "member_content",
             Method::GET,

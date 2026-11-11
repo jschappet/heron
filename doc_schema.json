@@ -24,13 +24,6 @@
           "required": true
         },
         {
-          "label": "Tags",
-          "key": "tags",
-          "type": "text",
-          "required": true,
-          "storage": "meta"
-        },
-        {
           "label": "Prep Time",
           "key": "prep_time",
           "type": "number",
@@ -254,7 +247,6 @@
           "type": "text",
           "storage": "meta"
         },
-
         {
           "label": "Contact Name",
           "key": "contact_name",
@@ -562,12 +554,6 @@
           "type": "text"
         },
         {
-          "label": "Tags",
-          "key": "tags",
-          "type": "text",
-          "storage": "meta"
-        },
-        {
           "label": "Start Date",
           "key": "event_date",
           "type": "date",
@@ -619,18 +605,12 @@
           "type": "text"
         },
         {
-          "label": "Tags",
-          "key": "tags",
-          "type": "text",
-          "storage": "meta"
-        },
-        {
           "label": "Date",
           "key": "date",
           "type": "date",
           "storage": "meta"
         },
-       {
+        {
           "label": "Images",
           "key": "images",
           "type": "images",
@@ -643,7 +623,7 @@
           "required": true
         }
       ]
-    }, 
+    },
     "experiment": {
       "label": "Experiment",
       "has_markdown": true,
@@ -663,6 +643,12 @@
           "label": "Author",
           "key": "author",
           "type": "text"
+        },
+        {
+          "label": "Code name",
+          "key": "code_name",
+          "type": "text",
+          "storage": "meta"
         },
         {
           "label": "Permanent experiment ID",
@@ -827,12 +813,6 @@
           "type": "text"
         },
         {
-          "label": "Tags",
-          "key": "tags",
-          "type": "text",
-          "storage": "meta"
-        },
-        {
           "label": "Date",
           "key": "date",
           "type": "date",
@@ -848,6 +828,138 @@
           "label": "Body Markdown",
           "key": "body_md",
           "type": "markdown",
+          "required": true
+        }
+      ]
+    },
+    "interest": {
+      "label": "Interest",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "brain_dump": {
+      "label": "Private brain dump",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "invitation": {
+      "label": "Invitation",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "participation": {
+      "label": "Participation",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "meeting_plan": {
+      "label": "Meeting plan",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "experiment_start": {
+      "label": "Experiment start",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "exploration": {
+      "label": "Exploration",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "action": {
+      "label": "Action",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "reflection": {
+      "label": "Reflection",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "story": {
+      "label": "Story",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "submission": {
+      "label": "Submission",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
           "required": true
         }
       ]

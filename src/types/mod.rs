@@ -13,7 +13,7 @@ pub(crate) mod flow_query;
 
 pub(crate) mod method;
 
-pub use field_schema::{ FrontendSchema, load_frontend_schema};
+pub use field_schema::{ FrontendSchema, load_frontend_schema, with_workspace_defaults};
 mod auth_context;
 //pub use auth_context::{AdminContext, MembershipContext};
 
@@ -422,6 +422,17 @@ pub enum DocType {
     Transcript,
     Results,
     Experiment,
+    Interest,
+    BrainDump,
+    Invitation,
+    Participation,
+    MeetingPlan,
+    ExperimentStart,
+    Exploration,
+    Action,
+    Reflection,
+    Story,
+    Submission,
 }
 
 impl DocType {
@@ -436,6 +447,18 @@ impl DocType {
             DocType::Transcript => ("transcript", "Transcript"),
             DocType::Results => ("results", "Results"),
             DocType::Experiment => ("experiment", "Experiment"),
+            DocType::Interest => ("interest", "Interest"),
+            DocType::BrainDump => ("brain_dump", "Private brain dump"),
+            DocType::Invitation => ("invitation", "Invitation"),
+            DocType::Participation => ("participation", "Participation"),
+            DocType::MeetingPlan => ("meeting_plan", "Meeting plan"),
+            DocType::ExperimentStart => ("experiment_start", "Experiment start"),
+            DocType::Exploration => ("exploration", "Exploration"),
+            DocType::Action => ("action", "Action"),
+            DocType::Reflection => ("reflection", "Reflection"),
+            DocType::Story => ("story", "Story"),
+            DocType::Submission => ("submission", "Submission"),
+
         }
     }
 
@@ -458,6 +481,17 @@ impl DocType {
             DocType::Transcript,
             DocType::Results,
             DocType::Experiment,
+            DocType::Interest,
+            DocType::BrainDump,
+            DocType::Invitation,
+            DocType::Participation,
+            DocType::MeetingPlan,
+            DocType::ExperimentStart,
+            DocType::Exploration,
+            DocType::Action,
+            DocType::Reflection,
+            DocType::Story,
+            DocType::Submission,
         ]
         .into_iter()
         .map(|d| ConfigOption {
@@ -478,6 +512,17 @@ impl DocType {
             DocType::Transcript,
             DocType::Results,
             DocType::Experiment,
+            DocType::Interest,
+            DocType::BrainDump,
+            DocType::Invitation,
+            DocType::Participation,
+            DocType::MeetingPlan,
+            DocType::ExperimentStart,
+            DocType::Exploration,
+            DocType::Action,
+            DocType::Reflection,
+            DocType::Story,
+            DocType::Submission,
         ]
         .into_iter()
         .map(|d|  d.value())
@@ -499,6 +544,18 @@ impl FromSql<Text, Sqlite> for DocType {
             "transcript" => Ok(DocType::Transcript),
             "results" => Ok(DocType::Results),
             "experiment" => Ok(DocType::Experiment),
+            "interest" => Ok(DocType::Interest),
+            "brain_dump" => Ok(DocType::BrainDump),
+            "invitation" => Ok(DocType::Invitation),
+            "participation" => Ok(DocType::Participation),
+            "meeting_plan" => Ok(DocType::MeetingPlan),
+            "experiment_start" => Ok(DocType::ExperimentStart),
+            "exploration" => Ok(DocType::Exploration),
+            "action" => Ok(DocType::Action),
+            "reflection" => Ok(DocType::Reflection),
+            "story" => Ok(DocType::Story),
+            "submission" => Ok(DocType::Submission),
+
             other => Err(format!("Unknown DocType value: {}", other).into()),
         }
     }

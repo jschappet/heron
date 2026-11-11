@@ -42,6 +42,12 @@ impl HostDomain {
         self.service.get_host_list()
     }
 
+    pub fn setup_hosts(&self) -> Result<Vec<Host>, AppError> {
+        let mut conn = self.service.db_conn()?;
+        setup_hosts(&mut conn)?;
+        hosts_dsl.load::<Host>(&mut conn).map_err(AppError::Db)
+    }
+
 }
 
 #[derive(Clone)]
@@ -92,5 +98,45 @@ impl HostsService {
             },
         };
         Ok(host_entry)
+    }
+}
+
+/// Add known site identities without replacing IDs or changing existing records.
+fn setup_hosts(conn: &mut diesel::SqliteConnection) -> Result<(), AppError> {
+    conn.transaction(|conn| {
+        for (site_slug, hostname, title) in [
+            ("regenerateskagit", "regenerateskagit.org", "Regenerate Skagit"),
+            ("dev", "dev.regenerateskagit.org", "[DEV] Regenerate Skagit"),
+            ("revillagesociety", "revillagesociety.org", "Revillage Society"),
+            ("workshop", "workshop.schappet.com", "Workshop"),
+            ("my-regenerateskagit", "my.regenerateskagit.org", "My Regenerate Skagit"),
+        ] {
+            if hosts_dsl.filter(host_name.eq(hostname)).first::<Host>(conn).optional()?.is_none() {
+                diesel::insert_into(hosts_dsl).values((
+                    slug.eq(site_slug), host_name.eq(hostname), display_name.eq(title),
+                    base_url.eq(format!("https://{hostname}")), active.eq(true),
+                )).execute(conn)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    use diesel::connection::SimpleConnection;
+
+    #[test]
+    fn setup_is_repeatable_and_preserves_existing_hosts() {
+        let mut conn = diesel::SqliteConnection::establish(":memory:").unwrap();
+        conn.batch_execute(include_str!("../../migrations/2026-02-11-010643_newHostTable/up.sql")).unwrap();
+        setup_hosts(&mut conn).unwrap();
+        diesel::update(hosts_dsl.filter(host_name.eq("workshop.schappet.com")))
+            .set(display_name.eq("Custom Workshop")).execute(&mut conn).unwrap();
+        setup_hosts(&mut conn).unwrap();
+        assert_eq!(hosts_dsl.count().get_result::<i64>(&mut conn).unwrap(), 6);
+        let workshop = hosts_dsl.filter(host_name.eq("workshop.schappet.com")).first::<Host>(&mut conn).unwrap();
+        assert_eq!(workshop.display_name, "Custom Workshop");
     }
 }

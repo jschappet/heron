@@ -174,6 +174,19 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn fixed_member_pages_accept_document_queries_without_spa_fallback() {
+        let temp=tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("experiments")).unwrap();
+        std::fs::write(temp.path().join("experiments/index.html"),"member experiment shell").unwrap();
+        let app=test::init_service(App::new().service(static_files(temp.path().into(),None))).await;
+        let response=test::call_service(&app,test::TestRequest::get().uri("/experiments/?id=00000000-0000-4000-8000-000000000001&step=interest").to_request()).await;
+        assert_eq!(response.status(),200);
+        assert_eq!(test::read_body(response).await,"member experiment shell");
+        let response=test::call_service(&app,test::TestRequest::get().uri("/api/missing-member-capability").to_request()).await;
+        assert_eq!(response.status(),404);
+    }
+
+    #[actix_web::test]
     async fn production_does_not_enable_local_aliases() {
         let mut settings = crate::settings::Settings::default();
         settings.dev_sites.push(DevSite {

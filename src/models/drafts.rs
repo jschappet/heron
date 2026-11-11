@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 
 use crate::{
     routes::drafts_api::{self, DraftQuery},
@@ -43,7 +44,7 @@ impl Draft {
 }
 
 
-#[derive(AsChangeset, Insertable, Deserialize, Serialize)]
+#[derive(AsChangeset, Insertable, Deserialize, Serialize, Clone)]
 #[diesel(table_name = drafts)]
 pub struct NewDraft {
     pub doc_type: String,
@@ -66,10 +67,105 @@ pub struct NewDraft {
 }
 
 
+const EXPLICIT_TAGS: &str = "private_explicit_tags";
+
+pub fn normalize_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').trim().to_lowercase()
+}
+
+fn parse_tags(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_else(|_| raw.split(',').map(str::to_owned).collect())
+}
+
+fn explicit_tags(tags: Option<&str>, meta: Option<&JsonField>) -> Vec<String> {
+    if let Some(tags) = meta.and_then(|m| m.0.get(EXPLICIT_TAGS)) {
+        return serde_json::from_value(tags.clone()).unwrap_or_default();
+    }
+    let mut values = tags.map(parse_tags).unwrap_or_default();
+    if let Some(legacy) = meta.and_then(|m| m.0.get("tags")) {
+        values.extend(match legacy.as_str() {
+            Some(raw) => parse_tags(raw),
+            None => serde_json::from_value(legacy.clone()).unwrap_or_default(),
+        });
+    }
+    values
+}
+
+fn unique_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
+    tags.into_iter().map(|tag| normalize_tag(&tag)).filter(|tag| !tag.is_empty())
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
+fn markdown_tags(body: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut fence = None;
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if let Some(marker) = trimmed.chars().next().filter(|c| matches!(c, '`' | '~')) {
+            let length = trimmed.chars().take_while(|&c| c == marker).count();
+            if let Some((open, minimum)) = fence {
+                if marker == open && length >= minimum && trimmed[length..].trim().is_empty() {
+                    fence = None;
+                    continue;
+                }
+            } else if length >= 3 {
+                fence = Some((marker, length));
+                continue;
+            }
+        }
+        if fence.is_some() || line.starts_with("    ") || line.starts_with('\t') { continue; }
+
+        let mut previous = ' ';
+        let mut chars = line.chars().peekable();
+        let mut code = None;
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                let mut length = 1;
+                while chars.next_if_eq(&'`').is_some() { length += 1; }
+                if code == Some(length) { code = None; }
+                else if code.is_none() { code = Some(length); }
+            }
+            if code.is_none() && c == '#' && (previous.is_whitespace() || "([{>.,:;!?".contains(previous)) {
+                let mut tag = String::new();
+                while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) {
+                    tag.push(c);
+                }
+                if tag.starts_with(char::is_alphanumeric) { tags.push(tag.trim_end_matches(['-', '_']).to_owned()); }
+            }
+            previous = c;
+        }
+    }
+    tags
+}
+
+impl Draft {
+    pub fn explicit_tags(&self) -> Vec<String> {
+        unique_tags(explicit_tags(self.tags.as_deref(), self.meta.as_ref()))
+    }
+
+    pub fn tag_names(&self) -> Vec<String> {
+        unique_tags(self.explicit_tags().into_iter().chain(markdown_tags(&self.body_md)))
+    }
+}
+
+impl NewDraft {
+    pub fn store_tags(&mut self, tags: Option<Vec<String>>) {
+        let tags = unique_tags(tags.unwrap_or_else(|| explicit_tags(self.tags.as_deref(), self.meta.as_ref())));
+        self.tags = Some(serde_json::json!(unique_tags(tags.iter().cloned().chain(markdown_tags(&self.body_md)))).to_string());
+        // Keep tag provenance so removing a hashtag from the body drops it
+        // unless the author also added it explicitly.
+        let meta = self.meta.get_or_insert_with(|| JsonField(serde_json::json!({})));
+        if let Some(meta) = meta.0.as_object_mut() {
+            meta.remove("tags");
+            meta.insert(EXPLICIT_TAGS.into(), serde_json::json!(tags));
+        }
+    }
+}
+
 // READ all
 pub fn _get_drafts(conn: &mut SqliteConnection) -> QueryResult<Vec<Draft>> {
     //drafts::table.load(conn)
-    drafts::table.filter(drafts::status.ne("deleted")).select(Draft::as_select()).load(conn)
+    drafts::table.filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)")).filter(drafts::status.ne("deleted")).select(Draft::as_select()).load(conn)
 }
 
 
@@ -79,6 +175,7 @@ pub fn get_drafts_for_user(
     in_host_id: i32,
 ) -> QueryResult<Vec<Draft>> {
     drafts::table
+        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)"))
         .filter(drafts::host_id.eq(in_host_id))
         .filter(drafts::status.ne("deleted"))
         .filter(drafts::submitted_by.eq(other_user_id))
@@ -120,7 +217,7 @@ pub fn get_drafts_filtered(
     conn: &mut SqliteConnection,
     filter: DraftFilter,
 ) -> QueryResult<Vec<Draft>> {
-    let mut q = drafts::table.filter(drafts::status.ne("deleted")).into_boxed();
+    let mut q = drafts::table.filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)")).filter(drafts::status.ne("deleted")).into_boxed();
 
     q = q.filter(drafts::host_id.eq(filter.host_id));
 
@@ -176,6 +273,7 @@ pub fn _get_drafts_by_status(
     other_user_id: Option<i32>,
 ) -> QueryResult<Vec<Draft>> {
     let mut query = drafts::table
+        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)"))
         .filter(drafts::status.eq("approved"))
         .into_boxed();
 
@@ -188,7 +286,7 @@ pub fn _get_drafts_by_status(
 
 // READ single
 pub fn get_draft(conn: &mut SqliteConnection, in_draft_id: i32) -> QueryResult<Draft> {
-    drafts::table.find(in_draft_id).first(conn)
+    drafts::table.find(super::draft_revisions::head(conn, in_draft_id)?).first(conn)
 }
 
 // UPDATE
@@ -197,109 +295,54 @@ pub fn update_draft(
     in_draft_id: i32,
     updated: &NewDraft,
 ) -> QueryResult<Draft> {
-    diesel::update(drafts::table.find(in_draft_id))
-        .set(updated)
-        .execute(conn)?;
-
-    drafts::table.find(in_draft_id).first(conn)
+    super::draft_revisions::append(conn, in_draft_id, updated, updated.submitted_by.unwrap_or(0), "edit")
 }
 
-// Retain deleted drafts for history, scoped to the current host.
-pub fn delete_drafts(
-    conn: &mut SqliteConnection,
-    ids: &[i32],
-    host_id: i32,
-) -> QueryResult<usize> {
-    diesel::update(drafts::table
-        .filter(drafts::id.eq_any(ids))
-        .filter(drafts::host_id.eq(host_id))
-        .filter(drafts::status.ne("deleted")))
-        .set(drafts::status.eq("deleted"))
-        .execute(conn)
+pub fn delete_drafts(conn: &mut SqliteConnection, ids: &[i32], host_id: i32) -> QueryResult<usize> {
+ delete_drafts_by(conn,ids,host_id,None)
 }
 
-use chrono::NaiveDate;
-
-
-// Change status to submitted
-pub fn submit_draft(conn: &mut SqliteConnection, draft_id: i32) -> QueryResult<Draft> {
-    diesel::update(drafts::table.find(draft_id))
-        .set((
-            drafts::status.eq("submitted"),
-            drafts::submitted_at.eq(chrono::Utc::now().naive_utc()),
-        ))
-        .execute(conn)?;
-
-    drafts::table.find(draft_id).first(conn)
+pub fn delete_drafts_by(conn: &mut SqliteConnection, ids: &[i32], host_id: i32, actor: Option<i32>) -> QueryResult<usize> {
+ conn.transaction(|conn| {
+ diesel::sql_query("UPDATE draft_documents SET current_draft_id = current_draft_id WHERE 0").execute(conn)?;
+ let mut count = 0;
+ for id in ids {
+  let draft = match get_draft(conn,*id).optional()? {Some(d) => d, None => continue};
+  if draft.host_id != host_id || draft.status == "deleted" {continue;}
+  super::draft_revisions::change(conn,*id,actor,"delete",|p|p.status=Some("deleted".into()))?;
+  count += 1;
+ }
+ Ok(count)
+ })
 }
 
-// Request changes from the author
-pub fn request_changes(
-    conn: &mut SqliteConnection,
-    draft_id: i32,
-    reviewer_id: i32,
-    notes: &str,
-) -> QueryResult<Draft> {
-    diesel::update(drafts::table.find(draft_id))
-        .set((
-            drafts::status.eq("changes_requested"),
-            drafts::reviewed_by.eq(Some(reviewer_id)),
-            drafts::review_notes.eq(Some(notes.to_string())),
-            drafts::reviewed_at.eq(Some(chrono::Utc::now().naive_utc())),
-        ))
-        .execute(conn)?;
-
-    drafts::table.find(draft_id).first(conn)
+pub fn submit_draft(conn: &mut SqliteConnection, id: i32) -> QueryResult<Draft> {
+ submit_draft_by(conn,id,None)
 }
-
-// Approve a draft
-pub fn approve_draft(
-    conn: &mut SqliteConnection,
-    draft_id: i32,
-    reviewer_id: i32,
-) -> QueryResult<Draft> {
-    diesel::update(drafts::table.find(draft_id))
-        .set((
-            drafts::status.eq("approved"),
-            drafts::reviewed_by.eq(Some(reviewer_id)),
-            drafts::reviewed_at.eq(Some(chrono::Utc::now().naive_utc())),
-        ))
-        .execute(conn)?;
-
-    drafts::table.find(draft_id).first(conn)
+pub fn submit_draft_by(conn: &mut SqliteConnection, id: i32, actor: Option<i32>) -> QueryResult<Draft> {
+ super::draft_revisions::change(conn,id,actor,"submit",|p| {
+ p.status=Some("submitted".into()); p.submitted_at=Some(chrono::Utc::now().naive_utc());
+ })
 }
-
-pub fn approve_drafts(
-    conn: &mut SqliteConnection,
-    ids: &[i32],
-    in_reviewed_by: i32,
-) -> QueryResult<usize> {
-    use crate::schema::drafts::dsl::*;
-
-    diesel::update(drafts.filter(id.eq_any(ids)))
-        .set((
-            status.eq("approved"),
-            reviewed_by.eq(Some(in_reviewed_by)),
-            reviewed_at.eq(Some(chrono::Utc::now().naive_utc())),
-        ))
-        .execute(conn)
+pub fn request_changes(conn: &mut SqliteConnection, id: i32, actor: i32, notes: &str) -> QueryResult<Draft> {
+ super::draft_revisions::change(conn,id,Some(actor),"request_changes",|p| {
+ p.status=Some("changes_requested".into()); p.reviewed_by=Some(actor);
+ p.review_notes=Some(notes.into()); p.reviewed_at=Some(chrono::Utc::now().naive_utc());
+ })
 }
-
-// Deploy a draft
-pub fn deploy_draft(
-    conn: &mut SqliteConnection,
-    draft_id: i32,
-    reviewer_id: i32,
-) -> QueryResult<Draft> {
-    diesel::update(drafts::table.find(draft_id))
-        .set((
-            drafts::status.eq(DraftStatus::Deployed),
-            drafts::reviewed_by.eq(Some(reviewer_id)),
-            drafts::reviewed_at.eq(Some(chrono::Utc::now().naive_utc())),
-        ))
-        .execute(conn)?;
-
-    drafts::table.find(draft_id).first(conn)
+pub fn approve_draft(conn: &mut SqliteConnection, id: i32, actor: i32) -> QueryResult<Draft> {
+ super::draft_revisions::change(conn,id,Some(actor),"approve",|p| {
+ p.status=Some("approved".into()); p.reviewed_by=Some(actor); p.reviewed_at=Some(chrono::Utc::now().naive_utc());
+ })
+}
+pub fn approve_drafts(conn: &mut SqliteConnection, ids: &[i32], actor: i32) -> QueryResult<usize> {
+ conn.transaction(|conn| {
+ diesel::sql_query("UPDATE draft_documents SET current_draft_id = current_draft_id WHERE 0").execute(conn)?; for id in ids {approve_draft(conn,*id,actor)?;} Ok(ids.len()) })
+}
+pub fn deploy_draft(conn: &mut SqliteConnection, id: i32, actor: i32) -> QueryResult<Draft> {
+ super::draft_revisions::change(conn,id,Some(actor),"publish",|p| {
+ p.status=Some("deployed".into()); p.reviewed_by=Some(actor); p.reviewed_at=Some(chrono::Utc::now().naive_utc());
+ })
 }
 
 #[cfg(test)]
@@ -319,6 +362,8 @@ mod deletion_tests {
                    (3, 'recipe', 'Other host', '', 7, 2),
                    (4, 'recipe', 'Also delete', '', 7, 1);").unwrap();
 
+        conn.batch_execute(include_str!("../../migrations/2026-11-05-000001_draft_revisions/up.sql")).unwrap();
+        crate::test_support::db::install_draft_graph(&mut conn);
         assert_eq!(delete_drafts(&mut conn, &[1, 3, 4, 999], 1).unwrap(), 2);
         let deleted = get_draft(&mut conn, 1).unwrap();
         assert_eq!(deleted.status, "deleted");

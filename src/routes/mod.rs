@@ -1,3 +1,10 @@
+pub mod member_feed;
+pub mod member_ledger_summary;
+pub mod member_password_reset;
+pub mod member_shares;
+pub mod experiment_viewer;
+pub mod experiment_invitations;
+pub mod invitations;
 pub mod contact_messages;
 pub mod offers_api;
 
@@ -227,6 +234,10 @@ where
 pub fn api_scope(path: &'static str) -> Scope {
     //.service(scoped("api", Some(MemberRole::Public), web::scope(""))
     web::scope(path)
+        .service(scoped("/experiment-invitations", "experiment-invitations", None, experiment_invitations::scope(&RoutePath::new(&[path, "experiment-invitations"]))))
+        .service(scoped("/experiments", "experiments", None, experiment_viewer::scope(&RoutePath::new(&[path, "experiments"]))))
+        .service(scoped("/shares", "shares", None, member_shares::scope(&RoutePath::new(&[path, "shares"]))))
+        .service(scoped("/invitations", "invitations", None, invitations::scope(&RoutePath::new(&[path, "invitations"]))))
         .service(scoped("/auth", "auth", Some(MemberRole::Public), authentication::scope(&RoutePath::new(&[path, "auth"]))))
         .service(scoped("/users", "users", Some(MemberRole::Member), users_api::scope(&RoutePath::new(&[path, "users"]))))
         .service(scoped("/config", "config", Some(MemberRole::Public), config::scope(&RoutePath::new(&[path, "config"]))))

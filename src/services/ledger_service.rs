@@ -8,7 +8,9 @@ use crate::schema::{entities, entity_merges, entity_users, flow_events};
 use crate::types::flow_query::{FlowDirection, FlowQuery, FlowQueryBox};
 use crate::types::{Audience, ConfigHash, JsonField};
 use chrono::NaiveDateTime;
-use diesel::{alias, prelude::*};
+use diesel::{alias, prelude::*, SqliteConnection};
+use crate::models::draft_graph::{PUBLIC_ENTITY, PUBLIC_FLOW};
+use diesel::{dsl::sql, sql_types::Bool};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -87,20 +89,21 @@ impl LedgerService {
     // ----------------------------
     // ENTITY CRUD
     // ----------------------------
-    pub fn create_entity(conn: &mut DbConn, new: NewEntity) -> Result<Entity, AppError> {
+    pub fn create_entity(conn: &mut SqliteConnection, new: NewEntity) -> Result<Entity, AppError> {
         diesel::insert_into(entities::table)
             .values(&new)
             .execute(conn)
             .map_err(|e| AppError::User(e.to_string()))?;
 
         entities::table
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .find(&new.id)
             .first(conn)
             .map_err(|e| e.into())
     }
 
     pub fn create_entity_user(
-        conn: &mut DbConn,
+        conn: &mut SqliteConnection,
         new: NewEntityUser,
     ) -> Result<EntityUser, AppError> {
         //use crate::schema::entity_users::dsl::*;
@@ -118,7 +121,7 @@ impl LedgerService {
     }
 
     pub fn get_entity(conn: &mut DbConn, id: &str) -> Result<Entity, AppError> {
-        entities::table.find(id).first(conn).map_err(|e| e.into())
+        entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(id).first(conn).map_err(|e| e.into())
     }
 
     pub fn save_all_entities(
@@ -137,20 +140,20 @@ impl LedgerService {
         conn: &mut DbConn,
         payload: Vec<NewFlowEvent>,
     ) -> Result<String, AppError> {
-        let r = conn.transaction(|conn| {
-            diesel::insert_into(flow_events::table)
-                .values(&payload)
-                .execute(conn)
-        });
-        Ok("saved".to_string())
+        conn.transaction::<_,AppError,_>(|conn| {
+            for event in payload {Self::create_flow_event(conn,event)?;}
+            Ok("saved".into())
+        })
     }
 
-    pub fn get_user_entity_id(conn: &mut DbConn, host: i32, user: i32) -> Result<String, AppError> {
+    pub fn get_user_entity_id(conn: &mut SqliteConnection, host: i32, user: i32) -> Result<String, AppError> {
         use crate::schema::{entities::dsl as e, entity_users::dsl as eu};
 
         let entity_id_result = eu::entity_users
             .inner_join(e::entities.on(e::id.eq(eu::entity_id)))
             .filter(eu::user_id.eq(user))
+            .filter(eu::status.eq("active"))
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(e::host_id.eq(host))
             .select(eu::entity_id)
             .first::<String>(conn);
@@ -214,6 +217,7 @@ impl LedgerService {
         let entity_id = match entity_id {
             Some(id) => id,
             None => e::entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
                 .filter(e::host_id.eq(host))
                 .filter(e::name.eq(&input_name))
                 .select(e::id)
@@ -225,6 +229,7 @@ impl LedgerService {
 
         // 3. Load entity
         let mut entity = e::entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(e::id.eq(entity_id))
             .first::<Entity>(conn)
             .map_err(|e| AppError::User(e.to_string()))?;
@@ -245,6 +250,7 @@ impl LedgerService {
 
             // Load parent
             let parent = e::entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
                 .filter(e::id.eq(parent_id))
                 .first::<Entity>(conn)
                 .map_err(|e| AppError::User(e.to_string()))?;
@@ -263,6 +269,7 @@ impl LedgerService {
         use crate::schema::entities::dsl::*;
 
         entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(name.eq(input_name))
             .filter(host_id.eq(host))
             .first::<Entity>(conn)
@@ -271,6 +278,7 @@ impl LedgerService {
 
     pub fn get_entities(conn: &mut DbConn, host: i32) -> Result<Vec<Entity>, AppError> {
         entities::table
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .select(Entity::as_select())
             .filter(entities::host_id.eq(host))
             .filter(
@@ -287,17 +295,17 @@ impl LedgerService {
         id: &str,
         updated: NewEntity,
     ) -> Result<Entity, AppError> {
-        diesel::update(entities::table.find(id))
+        diesel::update(entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(id))
             .set(&updated)
             .execute(conn)
             .map_err(|e| AppError::User(e.to_string()))?;
 
-        entities::table.find(id).first(conn).map_err(|e| e.into())
+        entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(id).first(conn).map_err(|e| e.into())
     }
 
     // Optional: delete (or mark as retired)
     pub fn delete_entity(conn: &mut DbConn, id: &str) -> Result<usize, AppError> {
-        diesel::delete(entities::table.find(id))
+        diesel::delete(entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).find(id))
             .execute(conn)
             .map_err(|e| e.into())
     }
@@ -305,13 +313,20 @@ impl LedgerService {
     // ----------------------------
     // FLOW EVENTS
     // ----------------------------
-    pub fn create_flow_event(conn: &mut DbConn, new: NewFlowEvent) -> Result<FlowEvent, AppError> {
+    pub fn create_flow_event(conn: &mut SqliteConnection, new: NewFlowEvent) -> Result<FlowEvent, AppError> {
+        let endpoints=entities::table.filter(sql::<Bool>(PUBLIC_ENTITY)).filter(entities::host_id.eq(new.host_id))
+            .filter(entities::id.eq(&new.from_entity).or(entities::id.eq(&new.to_entity)))
+            .select(entities::id).load::<String>(conn)?;
+        if !endpoints.contains(&new.from_entity) || !endpoints.contains(&new.to_entity) {
+            return Err(AppError::NotFound("Ledger endpoint not found on this host".into()));
+        }
         diesel::insert_into(flow_events::table)
             .values(&new)
             .execute(conn)
             .map_err(|e| AppError::User(e.to_string()))?;
 
         flow_events::table
+            .filter(sql::<Bool>(PUBLIC_FLOW))
             .find(&new.id)
             .first(conn)
             .map_err(|e| e.into())
@@ -319,6 +334,7 @@ impl LedgerService {
 
     pub fn _get_flow_events(conn: &mut DbConn, host: i32) -> Result<Vec<FlowEvent>, AppError> {
         flow_events::table
+            .filter(sql::<Bool>(PUBLIC_FLOW))
             .order(flow_events::timestamp.asc())
             .select(FlowEvent::as_select())
             .filter(host_id.eq(host))
@@ -338,6 +354,7 @@ impl LedgerService {
 
         // Validate both entities exist and belong to this host
         let source_exists = e::entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(e::id.eq(source_id).and(e::host_id.eq(host)))
             .count()
             .get_result::<i64>(conn)
@@ -350,6 +367,7 @@ impl LedgerService {
         }
 
         let target_exists = e::entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(e::id.eq(target_id).and(e::host_id.eq(host)))
             .count()
             .get_result::<i64>(conn)
@@ -405,6 +423,7 @@ impl LedgerService {
         //use crate::schema::entities::dsl::*;
 
         entities::table
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(entities::id.eq_any(entity_ids))
             .select(EntityRef::as_select())
             .load::<EntityRef>(conn)
@@ -418,6 +437,7 @@ impl LedgerService {
         use crate::schema::entities::dsl::*;
 
         entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(canonical_entity_id.eq(canonical_id).or(id.eq(canonical_id)))
             .select(id)
             .load::<String>(conn)
@@ -431,6 +451,7 @@ impl LedgerService {
         use crate::schema::entities::dsl::*;
 
         let results = entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .filter(
                 id.eq_any(
                     &entity_ids
@@ -460,6 +481,7 @@ impl LedgerService {
         use crate::schema::entities::dsl::*;
 
         let query = entities
+            .filter(sql::<Bool>(PUBLIC_ENTITY))
             .order(name.asc())
             .filter(host_id.eq(host))
             .filter(entity_type.eq("project"))
@@ -503,6 +525,7 @@ impl LedgerService {
         // --- Step 2: Build + execute query in SAME scope as entity_ids ---
         let rows: Vec<LedgerEventRow> = {
             let mut query = flow_events::table
+            .filter(sql::<Bool>(PUBLIC_FLOW))
                 .filter(flow_events::host_id.eq(flow_query.host))
                 .into_boxed::<diesel::sqlite::Sqlite>();
 
@@ -579,6 +602,7 @@ impl LedgerService {
     pub fn get_inflows(conn: &mut DbConn, entity_id: &str) -> Result<Vec<FlowEvent>, AppError> {
         use crate::schema::flow_events::dsl::*;
         flow_events
+            .filter(sql::<Bool>(PUBLIC_FLOW))
             .filter(to_entity.eq(entity_id))
             .order(timestamp.asc())
             .load(conn)
@@ -588,6 +612,7 @@ impl LedgerService {
     pub fn get_outflows(conn: &mut DbConn, entity_id: &str) -> Result<Vec<FlowEvent>, AppError> {
         use crate::schema::flow_events::dsl::*;
         flow_events
+            .filter(sql::<Bool>(PUBLIC_FLOW))
             .filter(from_entity.eq(entity_id))
             .order(timestamp.asc())
             .load(conn)
@@ -600,6 +625,7 @@ impl LedgerService {
     ) -> Result<Vec<FlowEvent>, AppError> {
         use crate::schema::flow_events::dsl::*;
         flow_events
+            .filter(sql::<Bool>(PUBLIC_FLOW))
             .filter(resource_type.eq(resource))
             .order(timestamp.asc())
             .load(conn)

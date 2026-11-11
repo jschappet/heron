@@ -89,10 +89,35 @@ pub fn load_frontend_schema(path: &str) -> Result<FrontendSchema, AppError> {
     }
 }
 
+/// Keep private workspace types available when a deployment has an older schema file.
+pub fn with_workspace_defaults(mut schema: FrontendSchema) -> FrontendSchema {
+    let bundled: FrontendSchema = serde_json::from_str(include_str!("../../doc_schema.json"))
+        .expect("Bundled content schema must be valid");
+    for kind in [DocType::Idea, DocType::Experiment, DocType::Interest, DocType::BrainDump,
+        DocType::Invitation, DocType::Participation, DocType::MeetingPlan,
+        DocType::ExperimentStart, DocType::Exploration, DocType::Action,
+        DocType::Reflection, DocType::Story, DocType::Submission] {
+        if let Some(default) = bundled.types.get(&kind) {
+            schema.types.entry(kind).or_insert_with(|| default.clone());
+        }
+    }
+    schema
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn workspace_defaults_support_older_schema_files() {
+        let defaults = with_workspace_defaults(FrontendSchema::default());
+        assert!(defaults.types.contains_key(&DocType::BrainDump));
+        assert!(defaults.types.contains_key(&DocType::Experiment));
+        let mut configured = defaults.clone();
+        configured.types.get_mut(&DocType::Interest).unwrap().label = "Custom interest".into();
+        assert_eq!(with_workspace_defaults(configured).types[&DocType::Interest].label, "Custom interest");
+    }
 
     #[test]
     fn test_load_frontend_schema() {

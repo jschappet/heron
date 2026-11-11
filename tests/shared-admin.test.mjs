@@ -1,3 +1,4 @@
+import {installAlpineClient} from './helpers/alpine-client.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -80,18 +81,18 @@ test('both sites match the canonical source', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 test('shared API client sends uploads as multipart rather than JSON', async () => {
-  class TestFormData {}
+  const TestFormData = FormData;
   const requests = [];
   const context = vm.createContext({URLSearchParams, FormData:TestFormData, window:{}, console:{log(){}},
     document:{addEventListener(){}},localStorage:{getItem(){return null;}},
     fetch:async (url, options)=>{
-      if (!options) return {ok:true,json:async()=>[{key:'upload',url:'/api/upload/',method:'POST',auth:true}]};
+      if (url === '/api/config/capabilities') return {ok:true,json:async()=>[{key:'upload',url:'/api/upload/',method:'POST',auth:true}]};
       requests.push(options); return {ok:true,headers:{get:()=> 'application/json'},json:async()=>({url:'/uploads/example.png'})};
     }});
-  vm.runInContext(readFileSync(new URL('../alpine_custom.js',import.meta.url),'utf8'),context);
+  installAlpineClient(context);
   await vm.runInContext("apiCall('upload', {}, new FormData())",context);
   assert.ok(requests[0].body instanceof TestFormData);
-  assert.equal(requests[0].headers['Content-Type'],undefined);
+  assert.equal(requests[0].headers.has('Content-Type'),false);
   assert.equal(requests[0].credentials,'same-origin');
 });
 

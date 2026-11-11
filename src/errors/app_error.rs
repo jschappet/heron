@@ -28,6 +28,7 @@ pub enum AppError {
     BcryptError(BcryptError),
     NotFound(String), 
     BadRequest(String),
+    Conflict(String),
     Unauthorized,
 
 }
@@ -42,6 +43,7 @@ impl fmt::Display for AppError {
             AppError::Internal(e) => write!(f, "{e}"),
             AppError::BcryptError(e) => write!(f, "Bcrypt error: {}", e),
             AppError::NotFound(e) => write!(f, "Not found: {}", e), // ← display message
+            AppError::Conflict(e) => write!(f, "Conflict: {e}"),
             AppError::BadRequest(e) => write!(f, "Bad Request: {}", e), // ← display message
             AppError::Unauthorized => write!(f, "Unauthorized"), // ← display message
 
@@ -56,6 +58,8 @@ impl From<diesel::result::Error> for AppError {
             diesel::result::Error::NotFound => {
                 AppError::NotFound("Record not found".into())
             }
+            diesel::result::Error::DatabaseError(diesel::result::DatabaseErrorKind::SerializationFailure, info) =>
+                AppError::Conflict(info.message().to_owned()),
             _ => AppError::Db(err),
         }
     }
@@ -64,6 +68,7 @@ impl From<diesel::result::Error> for AppError {
 impl ResponseError for AppError {
     fn error_response(&self) -> HttpResponse {
         match self {
+            AppError::Conflict(msg) => HttpResponse::Conflict().json(ErrorResponse { code: 409, error_type: "Conflict", message: msg.clone() }),
             AppError::NotFound(msg) => {
                 let resp = ErrorResponse {
                     code: 404,

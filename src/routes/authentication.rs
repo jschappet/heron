@@ -111,6 +111,7 @@ struct LoginData {
 }
 
 async fn login(
+    host: crate::middleware::host::HostContext,
     session: Session,
     form: web::Form<LoginData>,
     data: web::Data<AppState>,
@@ -124,6 +125,7 @@ async fn login(
                 log::warn!("User {} is not active", user.id);
                 return Err(AppError::Auth(AuthError::Forbidden("Inactive user")));
             }
+            crate::models::memberships::ensure_initial_membership(&mut conn, user.id, host.0.id)?;
             // store user id in session
             log::info!("User {} logged in {}", user.username, user.id);
             session
@@ -156,6 +158,7 @@ async fn logout(session: Session) -> Result<HttpResponse, AppError> {
 
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
+        .configure(|cfg| super::member_password_reset::configure(cfg, path))
         .service(register(
             "register_new_user",
             Method::POST,

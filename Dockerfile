@@ -19,8 +19,11 @@ RUN rm -rf src
 
 # Now copy real source
 COPY src ./src
+COPY doc_schema.json ./doc_schema.json
 COPY alpine_custom.js ./alpine_custom.js
 COPY alpine.min.js ./alpine.min.js
+COPY assets/share-default.jpg ./assets/share-default.jpg
+COPY shared ./shared
 
 COPY templates ./templates
 

@@ -263,7 +263,8 @@ pub fn authenticate_user(
         .filter(users::username.eq(usrname))
         .first::<User>(conn)?;
     log::debug!("Got User: {:?}", user);
-    if verify(password, &user.password_hash).expect("Failed to verify password") {
+    // Invited accounts have no password until email verification and setup.
+    if verify(password, &user.password_hash).unwrap_or(false) {
         Ok(user)
     } else {
         Err(diesel::result::Error::NotFound)

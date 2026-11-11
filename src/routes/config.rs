@@ -132,7 +132,7 @@ pub async fn capabilities(user: Option<AuthContext>, host: HostContext) -> impl 
             .collect::<Vec<_>>()
     };
 
-    HttpResponse::Ok().json(routes)
+    HttpResponse::Ok().insert_header(("Cache-Control", "private, no-store")).json(routes)
 }
 
 
@@ -150,12 +150,50 @@ async fn alpine_custom() -> impl Responder {
         .body(include_bytes!("../../alpine_custom.js").as_ref())
 }
 
+async fn heron_client() -> impl Responder {
+    HttpResponse::Ok()
+        .content_type("application/javascript")
+        .body(include_bytes!("../../shared/api/heron-client.mjs").as_ref())
+}
+
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
+        .service(register("heron_client", Method::GET, path.as_str(), "/heron-client.mjs", heron_client, MemberRole::Public))
         .service(register("config", Method::GET, path.as_str(), "", get_config_api, MemberRole::Public))
         .service(register("online", Method::GET, path.as_str(), "/ONLINE", online, MemberRole::Public))
         .service(register("ping", Method::GET, path.as_str(), "/ping", ping, MemberRole::Public))
         .service(register("capabilities", Method::GET, path.as_str(), "/capabilities", capabilities, MemberRole::Public))
         .service(register("alpine.min.js", Method::GET, path.as_str(), "/alpine.min.js", alpine_min, MemberRole::Public))
         .service(register("alpine_custom.js", Method::GET, path.as_str(), "/alpine_custom.js", alpine_custom, MemberRole::Public))
+}
+#[cfg(test)]
+mod client_module_tests {
+    use super::*;
+    use actix_web::{App, test};
+
+    #[actix_web::test]
+    async fn backend_serves_adapter_and_its_relative_module_dependency() {
+        let app = test::init_service(App::new()
+            .route("/api/config/alpine_custom.js", web::get().to(alpine_custom))
+            .route("/api/config/heron-client.mjs", web::get().to(heron_client))).await;
+        let response = test::call_service(&app,test::TestRequest::get().uri("/api/config/alpine_custom.js").to_request()).await;
+        assert!(response.status().is_success());
+        let body = test::read_body(response).await;
+        assert!(std::str::from_utf8(&body).unwrap().contains("from './heron-client.mjs'"));
+        let response = test::call_service(&app,test::TestRequest::get().uri("/api/config/heron-client.mjs").to_request()).await;
+        assert!(response.status().is_success());
+        assert_eq!(response.headers().get("Content-Type").unwrap(),"application/javascript");
+        let body = test::read_body(response).await;
+        assert_eq!(body.as_ref(),include_bytes!("../../shared/api/heron-client.mjs"));
+    }
+
+    #[actix_web::test]
+    async fn role_dependent_capabilities_are_not_cacheable() {
+        let host = HostContext(std::rc::Rc::new(crate::middleware::host::HostInfo {
+            id:1,slug:"test".into(),host_name:"test.local".into(),display_name:"Test".into(),base_url:"https://test.local".into()
+        }));
+        let request = test::TestRequest::default().to_http_request();
+        let response = capabilities(None,host).await.respond_to(&request);
+        assert_eq!(response.headers().get("Cache-Control").unwrap(),"private, no-store");
+    }
 }

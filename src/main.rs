@@ -6,7 +6,7 @@ use actix_session::{SessionMiddleware, storage::CookieSessionStore};
 use actix_web::cookie::{ Key, SameSite};
 
 mod dev_sites;
-use diesel::r2d2::{ConnectionManager, Pool};
+
 use dotenvy;
 //mod offers;
 mod types;
@@ -27,7 +27,6 @@ mod middleware;
 //use weekly_answers::{insert_weekly_answers, get_answers_by_question, NewWeeklyAnswer};
 
 //use diesel::r2d2::{self, ConnectionManager};
-use diesel::SqliteConnection;
 use handlebars::Handlebars;
 use crate::domains::draft_domain::DraftDomain;
 use crate::domains::ledger_domain::LedgerDomain;
@@ -94,10 +93,8 @@ async fn main() -> std::io::Result<()> {
 
     let database_url = settings.database.url.clone();
     
-    let manager = ConnectionManager::<SqliteConnection>::new(database_url);
-    let pool = Pool::builder()
-        .build(manager)
-        .expect("Failed to create pool.");
+    let pool = crate::db::create_pool(&database_url)
+        .expect("Failed to configure SQLite connection pool.");
 
     {
         let mut conn = pool.get().expect("Failed to get DB connection");

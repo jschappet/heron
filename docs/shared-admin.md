@@ -1,7 +1,7 @@
 # Shared administration and contributor content
 
-Heron owns the canonical administration source in `shared/admin/`, plus the API
-client in `alpine_custom.js`. Both site repositories receive byte-identical copies
+Heron owns the canonical administration source in `shared/admin/`, the framework-independent
+API client in `shared/api/`, and its Alpine adapter in `alpine_custom.js`. Both site repositories receive byte-identical copies
 of common components, scripts, and admin pages. Their branding/layouts and content
 remain independent. ReVillage's existing source directory is retained.
 
@@ -112,3 +112,6 @@ This does not transfer document ownership.
 Shared screens use explicit light/dark foreground and background pairs and a
 saved theme toggle. This covers inputs, buttons, headings, muted text, and the
 visual editor. Both sites receive the same theme and editor files via synchronization.
+
+See [Shared API client](shared-api-client.md) for capability discovery, Svelte
+integration, typed imports, and export response modes.

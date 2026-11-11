@@ -41,7 +41,7 @@ test('session check waits for the profile response instead of treating a loading
 
 for (const site of ['regen-skagit','revillage-society']) {
   for (const ok of [true,false]) {
-    test(`${site}: ${ok ? 'successful login opens My Content' : 'failed login stays on Login'}`, async () => {
+    test(`${site}: ${ok ? 'successful login opens the experiment journey' : 'failed login stays on Login'}`, async () => {
       const page = readFileSync(new URL(`../../${site}/src/login/index.njk`,import.meta.url),'utf8');
       const script = page.slice(page.lastIndexOf('<script>')+8,page.lastIndexOf('</script>'));
       const location = {href:'/login/'};
@@ -50,7 +50,7 @@ for (const site of ['regen-skagit','revillage-society']) {
       const form = vm.runInContext('authApp()',context);
       form.$store = {auth:{}};
       await form.login();
-      assert.equal(location.href,ok ? '/my/content/' : '/login/');
+      assert.equal(location.href,ok ? '/my/experiment/' : '/login/');
       if (!ok) assert.equal(form.message,'Login failed!');
     });
   }

@@ -1,0 +1,205 @@
+{
+	email me@schappet.com
+}
+
+(common_forward_headers) {
+	header_up -X-Forwarded-Host
+	header_up -X-Forwarded-Proto
+	header_up X-Forwarded-Host {host}
+	header_up X-Forwarded-Proto {scheme}
+}
+
+# Keep /api intact and forward the original site identity to Heron.
+(heron_api) {
+	@heron_api path /api /api/*
+	handle @heron_api {
+		reverse_proxy 127.0.0.1:8582 {
+			import common_forward_headers
+		}
+	}
+}
+
+# Connection failures only. Normal backend HTTP error responses pass through.
+(backend_down_page) {
+	handle_errors {
+		@backend_down expression {http.error.status_code} == 502 || {http.error.status_code} == 503
+		handle @backend_down {
+			root * /var/www/errors
+			rewrite * /dev_down.html
+			file_server
+		}
+	}
+}
+
+# --- schappet.com static site ---
+schappet.com, www.schappet.com {
+	root * /home/www/www.schappet.com/htdocs
+	file_server
+	encode gzip zstd
+
+	handle_path /mcmillan* {
+		reverse_proxy localhost:3060
+	}
+}
+
+# --- Bitwarden ---
+bitwarden.schappet.com {
+	reverse_proxy 127.0.0.1:8080
+}
+
+# --- Coaching site ---
+coaching.schappet.com, coach.schappet.com, schappet.info {
+	root * /home/www/coaching.schappet.com/htdocs
+	file_server
+	encode gzip zstd
+
+	handle_path /nodered/debug/ws* {
+		reverse_proxy localhost:1880
+	}
+	handle_path /nodered/comms* {
+		reverse_proxy localhost:1880
+	}
+	handle_path /nodered* {
+		reverse_proxy localhost:1880
+	}
+	handle_path /nr* {
+		reverse_proxy home.schappet.com:1880
+	}
+	handle_path /automation* {
+		reverse_proxy localhost:10005
+	}
+	handle_path /mcmillan* {
+		reverse_proxy localhost:3060
+	}
+}
+
+# --- Data (CouchDB) ---
+data.schappet.com {
+	# reverse_proxy 127.0.0.1:5984
+}
+
+# --- ReVillage development site ---
+dev.revillagesociety.org {
+	import backend_down_page
+	reverse_proxy localhost:9000 {
+		import common_forward_headers
+	}
+}
+
+# --- Regenerate Skagit development site ---
+dev.regenerateskagit.org {
+	import backend_down_page
+	reverse_proxy localhost:9001 {
+		import common_forward_headers
+	}
+}
+
+# --- Regenerate Skagit public site ---
+regenerateskagit.org {
+	encode gzip zstd
+	import backend_down_page
+	import heron_api
+
+	handle_path /assets/images/uploads/* {
+		root * /home/www/revillagesociety.org/shared/uploads
+		file_server
+	}
+
+	handle {
+		root * /home/www/regenerateskagit.org/current
+		file_server
+	}
+}
+
+# --- Regenerate Skagit member workspace ---
+my.regenerateskagit.org {
+	encode gzip zstd
+	import backend_down_page
+	import heron_api
+
+	handle_path /assets/images/uploads/* {
+		root * /home/www/revillagesociety.org/shared/uploads
+		file_server
+	}
+
+	# Fixed prerendered pages use directory index files; no SPA fallback needed.
+	handle {
+		root * /home/www/my.regenerateskagit.org/current
+		file_server
+	}
+}
+
+# --- ReVillage Society ---
+revillagesociety.org, www.revillagesociety.org, revillagingsociety.org, www.revillagingsociety.org {
+	encode gzip zstd
+	import heron_api
+
+	handle_path /assets/images/uploads/* {
+		root * /home/www/revillagesociety.org/shared/uploads
+		file_server
+	}
+
+	handle_path /router/comms* {
+		reverse_proxy localhost:1880
+	}
+	handle_path /router* {
+		reverse_proxy localhost:1880
+	}
+
+	handle {
+		root * /home/www/revillagesociety.org/current
+		file_server
+	}
+}
+
+test.regenerateskagit.org {
+	reverse_proxy localhost:9000 {
+		import common_forward_headers
+	}
+}
+
+new.schappet.com {
+	import heron_api
+
+	handle {
+		root * /home/www/swv/current
+		file_server
+	}
+}
+
+# --- Wiki ---
+wiki.schappet.com {
+	reverse_proxy 127.0.0.1:3000
+}
+
+# --- Zion ---
+zion.schappet.com {
+	root * /home/www/zion.schappet.com/htdocs
+	file_server
+	encode gzip zstd
+}
+
+# --- Health ---
+health.schappet.com {
+	reverse_proxy 127.0.0.1:4001
+
+	handle_errors {
+		@backend_down expression {http.error.status_code} == 502
+		handle @backend_down {
+			root * /var/www/errors
+			rewrite * /custom_502.html
+			file_server
+		}
+	}
+}
+
+# --- Workshop ---
+workshop.schappet.com {
+	import backend_down_page
+	import heron_api
+
+	handle {
+		root * /home/www/workshop/current
+		file_server
+	}
+}

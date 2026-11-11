@@ -16,8 +16,17 @@ for (const [dir, target] of [['components', 'src/_includes/components'], ['js', 
     common.set(`${target}/${name}`, await readFile(join(root, 'shared/admin', dir, name), 'utf8'));
   }
 }
+// Ship the pinned standalone chart with each site; browsers need no third-party CDN.
+for (const [source, target] of [
+  ['standalone/umd/vis-timeline-graph2d.min.js', 'vis-timeline.min.js'],
+  ['styles/vis-timeline-graph2d.min.css', 'vis-timeline.min.css'],
+  ['LICENSE.MIT.txt', 'vis-timeline-LICENSE.txt'],
+]) {
+  common.set(`src/assets/js/${target}`, await readFile(join(root, 'node_modules/vis-timeline', source), 'utf8'));
+}
 common.set('utils/check-shared-admin.cjs', await readFile(join(root, 'shared/admin/check-shared-admin.cjs'), 'utf8'));
 common.set('src/assets/js/alpine_custom.js', await readFile(join(root, 'alpine_custom.js'), 'utf8'));
+common.set('src/assets/js/heron-client.mjs', await readFile(join(root, 'shared/api/heron-client.mjs'), 'utf8'));
 const page = (title, url, component, personal = false) => `---\nlayout: layouts/admin.njk\ntitle: "${title}"\npermalink: ${url}\neleventyExcludeFromCollections: true\npersonalContent: ${personal}\n---\n{% include "components/${component}.njk" %}\n`;
 let failures = [];
 for (const site of sites) {
@@ -36,6 +45,7 @@ for (const site of sites) {
   for (const [name, title, component] of [['index', 'My Content', 'content-list'], ['edit', 'Edit My Content', 'content-editor'], ['new', 'Create Content', 'content-list']]) {
     files.set(`src/content/my/content/${name}.njk`, page(title, `/my/content/${name === 'index' ? '' : name + '/'}`, component, true));
   }
+  files.set('src/content/my/experiment.njk', page('Your two-week experiment', '/my/experiment/', 'experiment-journey', true));
   // Replaces the obsolete SQL-like user/host role picker with the scoped interface.
   files.set(`${site.pages}/users.njk`, page('Manage Roles', '/admin/users/', 'roles'));
   const manifest = Object.fromEntries([...files].map(([path, text]) => [path, digest(text)]));

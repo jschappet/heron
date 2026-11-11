@@ -1,0 +1,189 @@
+use super::{RoutePath, register};
+use crate::{
+    app_state::AppState,
+    errors::app_error::AppError,
+    middleware::host::HostContext,
+    models::role_groups,
+    types::{MemberRole, method::Method},
+    validator::{AuthContext, require_role_for_host},
+};
+use actix_web::{HttpResponse, web};
+use diesel::{
+    prelude::*,
+    sql_types::{Integer, Nullable, Text},
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+pub(super) struct Location {
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+}
+
+#[derive(QueryableByName, Serialize)]
+struct Item {
+    #[diesel(sql_type = Text)]
+    id: String,
+    #[diesel(sql_type = Text)]
+    kind: String,
+    #[diesel(sql_type = Text)]
+    title: String,
+    #[diesel(sql_type = Text)]
+    occurred_at: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    experiment_id: Option<String>,
+}
+
+#[derive(QueryableByName)]
+struct Story {
+    #[diesel(embed)]
+    item: Item,
+    #[diesel(sql_type = Text)]
+    audience: String,
+    #[diesel(sql_type = Text)]
+    group_ids: String,
+    #[diesel(sql_type = Integer)]
+    owner_id: i32,
+    #[diesel(sql_type = Nullable<Text>)]
+    metadata: Option<String>,
+}
+
+fn valid_coordinates(latitude: f64, longitude: f64) -> bool {
+    latitude.abs() <= 90.0 && longitude.abs() <= 180.0
+}
+
+fn nearby(origin: (f64, f64), metadata: Option<&str>) -> bool {
+    let coordinates = metadata
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        .and_then(|value| {
+            Some((
+                value["feed_location"]["latitude"].as_f64()?,
+                value["feed_location"]["longitude"].as_f64()?,
+            ))
+        });
+    let Some((latitude, longitude)) = coordinates else {
+        return false;
+    };
+    if !valid_coordinates(latitude, longitude) {
+        return false;
+    }
+    let a = ((latitude - origin.0).to_radians() / 2.0).sin().powi(2)
+        + origin.0.to_radians().cos()
+            * latitude.to_radians().cos()
+            * ((longitude - origin.1).to_radians() / 2.0).sin().powi(2);
+    12_742.0 * a.clamp(0.0, 1.0).sqrt().asin() <= 50.0
+}
+
+fn items(
+    conn: &mut SqliteConnection,
+    host: i32,
+    user: i32,
+    location: Option<(f64, f64)>,
+) -> Result<Vec<Item>, AppError> {
+    let mut items = diesel::sql_query(
+        "SELECT f.id, 'invitation_accepted' AS kind, i.title,
+                strftime('%Y-%m-%dT%H:%M:%fZ', f.timestamp) AS occurred_at,
+                NULL AS experiment_id
+         FROM member_invitations i
+         JOIN flow_events f ON f.host_id=i.host_id AND f.to_entity=i.invitation_document
+            AND json_extract(CASE WHEN json_valid(f.details) THEN f.details END, '$.invitation_id')=i.id
+         WHERE i.host_id=? AND (i.sender_id=? OR i.recipient_id=?)
+            AND i.status='accepted' AND f.resource_type='invitation_accepted'
+         ORDER BY occurred_at DESC, f.id LIMIT 50",
+    )
+    .bind::<Integer,_>(host)
+    .bind::<Integer,_>(user)
+    .bind::<Integer,_>(user)
+    .load::<Item>(conn)?;
+
+    let stories = diesel::sql_query(
+        "SELECT s.document_id AS id, 'story' AS kind, s.title, s.experiment_id,
+                strftime('%Y-%m-%dT%H:%M:%fZ', r.saved_at) AS occurred_at,
+                s.audience, s.group_ids, project.submitted_by AS owner_id, snapshot.meta AS metadata
+         FROM experiment_view_sections s
+         JOIN draft_documents p ON p.document_id=s.experiment_id
+         JOIN drafts project ON project.id=p.current_draft_id
+         JOIN draft_documents d ON d.document_id=s.document_id
+         JOIN drafts head ON head.id=d.current_draft_id AND head.host_id=project.host_id
+         JOIN draft_revision_records r ON r.revision_id=s.revision_id AND r.document_id=d.document_id
+         JOIN drafts snapshot ON snapshot.id=r.draft_id AND snapshot.host_id=project.host_id
+         WHERE project.host_id=? AND project.doc_type='experiment' AND project.status!='deleted'
+            AND head.status!='deleted' AND s.doc_type='story'
+         ORDER BY occurred_at DESC, s.document_id, s.experiment_id",
+    )
+    .bind::<Integer,_>(host)
+    .load::<Story>(conn)?;
+
+    let mut memberships = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for story in stories {
+        let experiment = story.item.experiment_id.as_deref().unwrap_or_default();
+        if !memberships.contains_key(experiment) {
+            memberships.insert(
+                experiment.to_owned(),
+                role_groups::memberships(conn, experiment, host, user)?,
+            );
+        }
+        let groups = &memberships[experiment];
+        let owner = story.owner_id == user;
+        let visible = super::experiment_viewer::section_visible(
+            &story.audience,
+            &story.group_ids,
+            owner,
+            groups,
+        );
+        if visible
+            && (owner
+                || !groups.is_empty()
+                || (story.audience == "public"
+                    && location.is_some_and(|origin| nearby(origin, story.metadata.as_deref()))))
+            && seen.insert(story.item.id.clone())
+        {
+            items.push(story.item);
+            if seen.len() == 50 {
+                break;
+            }
+        }
+    }
+    items.sort_by(|a, b| {
+        b.occurred_at
+            .cmp(&a.occurred_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items.truncate(50);
+    Ok(items)
+}
+
+pub(super) async fn get(
+    data: web::Data<AppState>,
+    auth: AuthContext,
+    host: HostContext,
+    location: web::Json<Location>,
+) -> Result<HttpResponse, AppError> {
+    require_role_for_host(
+        &auth,
+        host.0.id,
+        &[MemberRole::Member, MemberRole::Reviewer, MemberRole::Admin],
+    )?;
+    let location = match (location.latitude, location.longitude) {
+        (None, None) => None,
+        (Some(lat), Some(lon)) if valid_coordinates(lat, lon) => Some((lat, lon)),
+        _ => return Err(AppError::BadRequest("Invalid feed location.".into())),
+    };
+    let mut conn = data.db_conn()?;
+    let items = conn.transaction(|conn| items(conn, host.0.id, auth.user_id, location))?;
+    Ok(HttpResponse::Ok()
+        .insert_header(("Cache-Control", "private, no-store"))
+        .json(items))
+}
+
+pub fn configure(cfg: &mut web::ServiceConfig, path: &RoutePath) {
+    cfg.service(register(
+        "member_feed",
+        Method::POST,
+        path.as_str(),
+        "feed",
+        get,
+        MemberRole::Member,
+    ));
+}
