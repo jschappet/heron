@@ -10,7 +10,7 @@ use crate::{
 use actix_web::{HttpResponse, web};
 use diesel::{
     prelude::*,
-    sql_types::{Integer, Nullable, Text},
+    sql_types::{Double, Integer, Nullable, Text},
 };
 use serde::{Deserialize, Serialize};
 
@@ -177,6 +177,79 @@ pub(super) async fn get(
         .json(items))
 }
 
+#[derive(QueryableByName, Serialize)]
+struct MapPlace {
+    #[diesel(sql_type = Text)]
+    id: String,
+    #[diesel(sql_type = Text)]
+    title: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    viewer_id: Option<String>,
+    #[diesel(sql_type = Double)]
+    latitude: f64,
+    #[diesel(sql_type = Double)]
+    longitude: f64,
+    #[diesel(sql_type = Nullable<Text>)]
+    location_precision: Option<String>,
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    is_mine: bool,
+    #[diesel(sql_type = Nullable<Text>)]
+    story_key: Option<String>,
+}
+
+pub(super) async fn experiment_map(
+    data: web::Data<AppState>,
+    auth: AuthContext,
+    host: HostContext,
+) -> Result<HttpResponse, AppError> {
+    require_role_for_host(&auth, host.0.id, &[MemberRole::Member, MemberRole::Reviewer, MemberRole::Admin])?;
+    let mut conn = data.db_conn()?;
+    // Use reviewed map coordinates or explicit public feed locations.
+    // Never return the original workspace location or private location request.
+    let places = diesel::sql_query(
+        "WITH public_places AS (
+            SELECT s.document_id AS id, s.title, s.experiment_id AS viewer_id,
+                snapshot.submitted_by AS owner_id, NULL AS story_key,
+                json_extract(snapshot.meta, '$.feed_location.latitude') AS latitude,
+                json_extract(snapshot.meta, '$.feed_location.longitude') AS longitude, NULL AS location_precision
+            FROM experiment_view_sections s
+            JOIN draft_documents p ON p.document_id=s.experiment_id
+            JOIN drafts project ON project.id=p.current_draft_id
+            JOIN draft_documents d ON d.document_id=s.document_id
+            JOIN drafts head ON head.id=d.current_draft_id AND head.host_id=project.host_id
+            JOIN draft_revision_records r ON r.revision_id=s.revision_id AND r.document_id=d.document_id
+            JOIN drafts snapshot ON snapshot.id=r.draft_id AND snapshot.host_id=project.host_id
+            WHERE project.host_id=? AND project.doc_type='experiment'
+                AND project.status!='deleted' AND head.status!='deleted'
+                AND s.doc_type='story' AND s.audience='public'
+            UNION ALL
+            SELECT d.document_id, snapshot.title, NULL, snapshot.submitted_by,
+                json_extract(snapshot.meta, '$.experiment_id'),
+                json_extract(snapshot.meta, '$.latitude'), json_extract(snapshot.meta, '$.longitude'),
+                json_extract(snapshot.meta, '$.location_precision')
+            FROM draft_documents d
+            JOIN drafts head ON head.id=d.current_draft_id
+            LEFT JOIN draft_revision_records r ON r.revision_id=d.published_revision_id AND r.document_id=d.document_id
+            JOIN drafts snapshot ON snapshot.id=CASE WHEN head.status='approved' THEN head.id ELSE r.draft_id END
+                AND snapshot.host_id=head.host_id
+            WHERE head.host_id=? AND head.status!='deleted'
+                AND snapshot.doc_type='experiment' AND json_extract(snapshot.meta, '$.journey_version')=1
+        )
+        SELECT id, title, viewer_id, CAST(latitude AS REAL) AS latitude, CAST(longitude AS REAL) AS longitude, location_precision,
+            owner_id=? AS is_mine, CASE WHEN owner_id=? THEN story_key END AS story_key
+        FROM public_places
+        WHERE typeof(latitude) IN ('integer','real') AND latitude BETWEEN -90 AND 90
+            AND typeof(longitude) IN ('integer','real') AND longitude BETWEEN -180 AND 180
+        ORDER BY title, id",
+    )
+    .bind::<Integer, _>(host.0.id)
+    .bind::<Integer, _>(host.0.id)
+    .bind::<Integer, _>(auth.user_id)
+    .bind::<Integer, _>(auth.user_id)
+    .load::<MapPlace>(&mut conn)?;
+    Ok(HttpResponse::Ok().insert_header(("Cache-Control", "private, no-store")).json(places))
+}
+
 pub fn configure(cfg: &mut web::ServiceConfig, path: &RoutePath) {
     cfg.service(register(
         "member_feed",
@@ -184,6 +257,14 @@ pub fn configure(cfg: &mut web::ServiceConfig, path: &RoutePath) {
         path.as_str(),
         "feed",
         get,
+        MemberRole::Member,
+    ));
+    cfg.service(register(
+        "member_experiment_map",
+        Method::GET,
+        path.as_str(),
+        "experiment-map",
+        experiment_map,
         MemberRole::Member,
     ));
 }
