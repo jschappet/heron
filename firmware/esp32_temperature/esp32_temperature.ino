@@ -18,12 +18,12 @@ const unsigned long SAMPLE_INTERVAL = 2000UL;
 
 const char* SETUP_SSID = "Sensor-Setup";
 
- // Add the token provisioned by your backend.
+ // The device creates and persists its own enrollment token.
 // Generated from firmware config/environment by utils/flash-esp32.
 #include "device_config.h"
 #include "OfflineReporter.h"
 const char* FIRMWARE_NAME = "temperature-webserver";
-const char* FIRMWARE_VERSION = "0.2.0";
+const char* FIRMWARE_VERSION = "0.4.0";
 
 DHT dht(SENSOR_PIN, SENSOR_MODEL);
 Preferences prefs;
@@ -195,7 +195,7 @@ void setup() {
   } else server.on("/", HTTP_GET, showNormalPage);
   server.on("/sensor", HTTP_GET, showSensorJSON);
   reporter.begin(deviceId, deviceName, bootNumber, FIRMWARE_NAME, FIRMWARE_VERSION,
-    SENSOR_TYPE, DISCOVERY_URL, DEVICE_TOKEN, ROOT_CA);
+    SENSOR_TYPE, DISCOVERY_URL, ROOT_CA);
   server.begin();
   dht.begin();
   reportStart = offline::monotonicMs();

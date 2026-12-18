@@ -1,3 +1,12 @@
+pub mod meshcore;
+mod meshcore_invites;
+pub mod member_feed;
+pub mod member_ledger_summary;
+pub mod member_password_reset;
+pub mod member_shares;
+pub mod experiment_viewer;
+pub mod experiment_invitations;
+pub mod invitations;
 pub mod contact_messages;
 pub mod offers_api;
 
@@ -10,6 +19,7 @@ pub mod memberships_api;
 pub mod ratings_api;
 
 pub mod config;
+mod story_prompts;
 
 pub mod profile;
 pub mod iot;
@@ -170,6 +180,23 @@ where
     T: actix_web::FromRequest + 'static,
     <F as actix_web::Handler<T>>::Output: actix_web::Responder,
 {
+    actix_web::web::resource(path)
+        .route(register_method(key, method, context, path, handler, roles))
+}
+
+pub fn register_method<F, T>(
+    key: &'static str,
+    method: Method,
+    context: &str,
+    path: &'static str,
+    handler: F,
+    roles: MemberRole,
+) -> actix_web::Route
+where
+    F: actix_web::Handler<T> + Clone + 'static,
+    T: actix_web::FromRequest + 'static,
+    <F as actix_web::Handler<T>>::Output: actix_web::Responder,
+{
     let (segments, effective_roles) = SCOPE_CTX.with(|ctx| {
         let ctx = ctx.borrow();
 
@@ -219,14 +246,18 @@ where
         //log::debug!("Registered route: {} {}", method.as_str(), key);
     }
 
-    actix_web::web::resource(path)
-        .route(method.to_route().to(handler))
+    method.to_route().to(handler)
 }
 
 
 pub fn api_scope(path: &'static str) -> Scope {
     //.service(scoped("api", Some(MemberRole::Public), web::scope(""))
     web::scope(path)
+        .service(scoped("/experiment-invitations", "experiment-invitations", None, experiment_invitations::scope(&RoutePath::new(&[path, "experiment-invitations"]))))
+        .service(scoped("/experiments", "experiments", None, experiment_viewer::scope(&RoutePath::new(&[path, "experiments"]))))
+        .service(scoped("/shares", "shares", None, member_shares::scope(&RoutePath::new(&[path, "shares"]))))
+        .service(scoped("/invitations", "invitations", None, invitations::scope(&RoutePath::new(&[path, "invitations"]))))
+        .service(scoped("/meshcore", "meshcore", None, meshcore::scope(&RoutePath::new(&[path, "meshcore"]))))
         .service(scoped("/auth", "auth", Some(MemberRole::Public), authentication::scope(&RoutePath::new(&[path, "auth"]))))
         .service(scoped("/users", "users", Some(MemberRole::Member), users_api::scope(&RoutePath::new(&[path, "users"]))))
         .service(scoped("/config", "config", Some(MemberRole::Public), config::scope(&RoutePath::new(&[path, "config"]))))
@@ -247,6 +278,7 @@ pub fn api_scope(path: &'static str) -> Scope {
         .service(scoped("/celebrate", "celebrate", Some(MemberRole::Public), contribution_event::scope(&RoutePath::new(&[path, "celebrate"]))))
         // Twilio integration example
         .service(scoped("/twilio", "twilio", Some(MemberRole::Public), twilio::scope(&RoutePath::new(&[path, "twilio"]))))
+        .service(scoped("/pantry", "pantry", Some(MemberRole::Member), pantry::scope(&RoutePath::new(&[path, "pantry"]))))
         .service(scoped("/ledger", "ledger", Some(MemberRole::Member), ledger::scope(&RoutePath::new(&[path, "ledger"]))))
         .service(scoped("/iot", "iot", Some(MemberRole::Public), iot::scope(&RoutePath::new(&[path, "iot"]))))
         
@@ -277,3 +309,5 @@ pub fn admin_scope() -> Scope {
 }
 
 
+
+pub mod pantry;

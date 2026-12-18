@@ -104,7 +104,10 @@ pub async fn delete_membership_api(data: web::Data<AppState>, auth: AuthContext,
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
         .service(register("site_users", Method::GET, path.as_str(), "users", site_users, MemberRole::Admin))
-        .service(register("get_memberships", Method::GET, path.as_str(), "", get_memberships_api, MemberRole::Admin))
+        // These resources share a path. Guard the resource itself so Actix can
+        // continue to the POST resource instead of returning the GET resource's 405.
+        .service(register("get_memberships", Method::GET, path.as_str(), "", get_memberships_api, MemberRole::Admin)
+            .guard(actix_web::guard::Get()))
         .service(register("assign_site_role", Method::POST, path.as_str(), "", create_membership_api, MemberRole::Admin))
         .service(register("revoke_site_role", Method::DELETE, path.as_str(), "{id}", delete_membership_api, MemberRole::Admin))
 }
@@ -132,6 +135,68 @@ mod tests {
             INSERT INTO memberships (id,user_id,role_id,host_id) VALUES (1,1,1,1),(2,2,2,1),(3,3,1,2);").unwrap();
         conn
     }
+    #[actix_web::test]
+    async fn manage_roles_routes_dispatch_get_post_and_delete_with_normalized_urls() {
+        use actix_session::{Session, SessionMiddleware, storage::CookieSessionStore};
+        use actix_web::{App, HttpMessage, cookie::Key, middleware::NormalizePath, test};
+        use crate::middleware::host::HostInfo;
+        use std::{collections::HashMap, rc::Rc, sync::{Arc, Mutex}};
+
+        let pool = diesel::r2d2::Pool::builder().max_size(1)
+            .build(diesel::r2d2::ConnectionManager::<SqliteConnection>::new(":memory:")).unwrap();
+        pool.get().unwrap().batch_execute("CREATE TABLE users (
+            id INTEGER PRIMARY KEY, username TEXT NOT NULL, email TEXT NOT NULL,
+            password_hash TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            profile_picture TEXT, user_details TEXT NOT NULL DEFAULT '{}', is_active BOOLEAN NOT NULL DEFAULT 1);
+            CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE memberships (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, role_id INTEGER NOT NULL,
+                host_id INTEGER NOT NULL, active BOOLEAN NOT NULL DEFAULT 1,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, ended_at TIMESTAMP);
+            INSERT INTO users (id,username,email,password_hash) VALUES (1,'Admin','admin@test',''),(2,'Member','member@test','');
+            INSERT INTO roles VALUES (1,'admin'),(2,'member');
+            INSERT INTO memberships (user_id,role_id,host_id) VALUES (1,1,1),(2,2,1);").unwrap();
+        let data = web::Data::new(AppState {db_pool:pool, settings:Default::default(),
+            hb:Arc::new(handlebars::Handlebars::new()), rate_limiter:Arc::new(Mutex::new(HashMap::new()))});
+        let app = test::init_service(App::new().app_data(data)
+            .wrap(SessionMiddleware::new(CookieSessionStore::default(), Key::generate()))
+            .wrap(NormalizePath::trim())
+            .route("/test-session/{user}", web::get().to(|session: Session, user: web::Path<i32>| async move {
+                session.insert("user_id", *user).unwrap(); HttpResponse::Ok().finish()
+            }))
+            .service(web::scope("/api/memberships").service(scope(&RoutePath::new(&["/api", "memberships"]))))).await;
+        let login = test::call_service(&app, test::TestRequest::get().uri("/test-session/1").to_request()).await;
+        let cookie = login.response().cookies().next().unwrap().into_owned();
+        for url in ["/api/memberships/", "/api/memberships"] {
+            let req = test::TestRequest::post().uri(url).cookie(cookie.clone())
+                .set_json(serde_json::json!({"user_id":2,"role_id":1})).to_request();
+            req.extensions_mut().insert(HostContext(Rc::new(HostInfo {id:1, slug:"test".into(),
+                host_name:"test".into(), display_name:"Test".into(), base_url:String::new()})));
+            let response = test::call_service(&app, req).await;
+            assert_eq!(response.status(), 200, "POST {url} must reach the assignment handler");
+            let saved: serde_json::Value = test::read_body_json(response).await;
+            assert_eq!(saved["host_id"], 1);
+            assert_eq!(saved["role_id"], 1);
+        }
+        for (method, url) in [(actix_web::http::Method::GET, "/api/memberships/"),
+            (actix_web::http::Method::DELETE, "/api/memberships/3/")] {
+            let req = test::TestRequest::default().method(method.clone()).uri(url).cookie(cookie.clone()).to_request();
+            req.extensions_mut().insert(HostContext(Rc::new(HostInfo {id:1, slug:"test".into(),
+                host_name:"test".into(), display_name:"Test".into(), base_url:String::new()})));
+            assert_eq!(test::call_service(&app, req).await.status(), 200, "{method} {url}");
+        }
+        // The fix must still require authentication and site administrator access.
+        let response = test::call_service(&app, test::TestRequest::post().uri("/api/memberships/")
+            .set_json(serde_json::json!({"user_id":2,"role_id":1})).to_request()).await;
+        assert_eq!(response.status(), 401);
+        let login = test::call_service(&app, test::TestRequest::get().uri("/test-session/2").to_request()).await;
+        let cookie = login.response().cookies().next().unwrap().into_owned();
+        let req = test::TestRequest::post().uri("/api/memberships/").cookie(cookie)
+            .set_json(serde_json::json!({"user_id":2,"role_id":1})).to_request();
+        req.extensions_mut().insert(HostContext(Rc::new(HostInfo {id:1, slug:"test".into(),
+            host_name:"test".into(), display_name:"Test".into(), base_url:String::new()})));
+        assert_eq!(test::call_service(&app, req).await.status(), 403);
+    }
+
     #[test]
     fn assignments_are_site_scoped_idempotent_and_reversible() {
         let mut conn = database();

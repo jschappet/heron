@@ -1,0 +1,25 @@
+{
+  "packages_checked": 414,
+  "hits": [
+    {
+      "package": "h2",
+      "version": "0.3.27",
+      "vulns": [
+        {
+          "id": "RUSTSEC-2026-0258",
+          "modified": "2026-10-12T18:00:10.934581Z"
+        }
+      ]
+    },
+    {
+      "package": "unsafe-libyaml",
+      "version": "0.2.11",
+      "vulns": [
+        {
+          "id": "RUSTSEC-2024-0449",
+          "modified": "2026-10-12T11:45:02.518189Z"
+        }
+      ]
+    }
+  ]
+}

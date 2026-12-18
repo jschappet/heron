@@ -1,8 +1,8 @@
 //! Development-only virtual hosts. The same mapping selects files and API identity.
-use actix_files::Files;
+use actix_files::{Files, PathBufWrap};
 use actix_web::{HttpResponse, guard, http::header::HeaderMap, web};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct DevSite {
@@ -32,6 +32,20 @@ pub fn hostname(authority: &str) -> String {
 pub fn find_site<'a>(sites: &'a [DevSite], authority: &str) -> Option<&'a DevSite> {
     let name = hostname(authority);
     sites.iter().find(|site| hostname(&site.hostname) == name)
+}
+
+pub fn shared_assets(webroot: &Path) -> Files {
+    let root = webroot.join("assets");
+    Files::new("/assets", &root).guard(guard::fn_guard(move |ctx| {
+        // Once Actix selects a Files service, a missing file does not fall
+        // through to the host-specific service.
+        ctx.head()
+            .uri
+            .path()
+            .strip_prefix("/assets/")
+            .and_then(|tail| PathBufWrap::parse_path(tail, false).ok())
+            .is_some_and(|path| root.join(path.as_ref()).is_file())
+    }))
 }
 
 pub fn static_files(root: PathBuf, host: Option<String>) -> Files {
@@ -78,6 +92,8 @@ mod tests {
             temp.path().join("hosts.db").to_string_lossy().to_string(),
         );
         let pool = Pool::builder().max_size(1).build(manager).unwrap();
+        std::fs::create_dir(temp.path().join("assets")).unwrap();
+        std::fs::write(temp.path().join("assets/shared.txt"), "shared").unwrap();
         diesel::sql_query("CREATE TABLE hosts (id INTEGER NOT NULL, slug TEXT NOT NULL, host_name TEXT NOT NULL, display_name TEXT NOT NULL, base_url TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, active BOOLEAN NOT NULL)")
             .execute(&mut pool.get().unwrap()).unwrap();
         let mut sites = Vec::new();
@@ -86,6 +102,10 @@ mod tests {
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("index.html"), name).unwrap();
             std::fs::write(root.join("404.html"), format!("{name} missing")).unwrap();
+            std::fs::create_dir(root.join("assets")).unwrap();
+            std::fs::write(root.join("assets/shared.txt"), name).unwrap();
+            std::fs::create_dir(root.join("assets/js")).unwrap();
+            std::fs::write(root.join("assets/js/login.js"), format!("{name} login")).unwrap();
             std::fs::create_dir(root.join("api")).unwrap();
             std::fs::write(root.join("api/leak.txt"), "must not serve").unwrap();
             diesel::sql_query(format!("INSERT INTO hosts (id,slug,host_name,display_name,base_url,active) VALUES ({id},'{name}','{name}.example','{name}','https://{name}.example',1)"))
@@ -99,6 +119,7 @@ mod tests {
         let configured_sites = sites.clone();
         let app = test::init_service(
             App::new()
+                .service(shared_assets(temp.path()))
                 .wrap(HostMiddleware::new(pool.clone(), sites))
                 .route(
                     "/api/identity",
@@ -115,22 +136,30 @@ mod tests {
         .await;
 
         for name in ["regen", "revillage", "workshop"] {
-            for path in ["/", "/api/identity"] {
+            let login = format!("{name} login");
+            for (path, expected) in [
+                ("/", name),
+                ("/api/identity", name),
+                ("/assets/shared.txt", "shared"),
+                ("/assets/js/login.js", login.as_str()),
+            ] {
                 let req = test::TestRequest::get()
                     .uri(path)
                     .insert_header(("Host", format!("{}.LOCALHOST:8582", name.to_uppercase())))
                     .to_request();
                 let response = test::call_service(&app, req).await;
                 assert_eq!(response.status(), 200);
-                assert_eq!(test::read_body(response).await, name);
+                assert_eq!(test::read_body(response).await, expected);
             }
-            let req = test::TestRequest::get()
-                .uri("/missing")
-                .insert_header(("Host", format!("{name}.localhost:8582")))
-                .to_request();
-            let response = test::call_service(&app, req).await;
-            assert_eq!(response.status(), 404);
-            assert_eq!(test::read_body(response).await, format!("{name} missing"));
+            for path in ["/missing", "/assets/js/missing.js"] {
+                let req = test::TestRequest::get()
+                    .uri(path)
+                    .insert_header(("Host", format!("{name}.localhost:8582")))
+                    .to_request();
+                let response = test::call_service(&app, req).await;
+                assert_eq!(response.status(), 404);
+                assert_eq!(test::read_body(response).await, format!("{name} missing"));
+            }
         }
         let req = test::TestRequest::get()
             .uri("/api/leak.txt")
@@ -171,6 +200,19 @@ mod tests {
             test::call_service(&app, test::TestRequest::get().uri("/missing").to_request()).await;
         assert_eq!(response.status(), 404);
         assert_eq!(test::read_body(response).await, "File Not Found");
+    }
+
+    #[actix_web::test]
+    async fn fixed_member_pages_accept_document_queries_without_spa_fallback() {
+        let temp=tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("experiments")).unwrap();
+        std::fs::write(temp.path().join("experiments/index.html"),"member experiment shell").unwrap();
+        let app=test::init_service(App::new().service(static_files(temp.path().into(),None))).await;
+        let response=test::call_service(&app,test::TestRequest::get().uri("/experiments/?id=00000000-0000-4000-8000-000000000001&step=interest").to_request()).await;
+        assert_eq!(response.status(),200);
+        assert_eq!(test::read_body(response).await,"member experiment shell");
+        let response=test::call_service(&app,test::TestRequest::get().uri("/api/missing-member-capability").to_request()).await;
+        assert_eq!(response.status(),404);
     }
 
     #[actix_web::test]

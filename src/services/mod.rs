@@ -12,3 +12,7 @@ pub mod draft_service;
 pub mod iot_metrics;
 
 pub mod contact_messages;
+
+pub mod iot_enrollment;
+
+pub mod pantry_service;

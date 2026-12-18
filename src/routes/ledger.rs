@@ -1,4 +1,5 @@
 use crate::domains::ledger_domain::LedgerDomain;
+use crate::errors::app_error::AppError;
 use crate::middleware::host::{HostContext};
 
 
@@ -104,12 +105,11 @@ async fn get_entities(
 async fn get_entity(
     domain: web::Data<LedgerDomain>,
     path: web::Path<String>,
-) -> impl Responder {
-    let entity_id = path.into_inner();
-    match domain.get_entity(&entity_id) {
-        Ok(entity) => HttpResponse::Ok().json(entity),
-        Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
-    }
+    host: HostContext,
+) -> Result<HttpResponse,AppError> {
+    let entity=domain.get_entity(&path.into_inner())?;
+    if entity.host_id != host.0.id {return Err(AppError::NotFound("Entity not found".into()));}
+    Ok(HttpResponse::Ok().json(entity))
 }
 
 
@@ -156,10 +156,10 @@ async fn submit_bulk_flows(
     payload: web::Json<NewBulkFlowPayload>,
     auth: AuthContext,
     host: HostContext
-)-> impl Responder {
+)-> Result<HttpResponse,AppError> {
 
    
-    let entity_user_id = domain.resolve_or_create_entity(auth.user_id, host.0.id).unwrap();
+    let entity_user_id = domain.resolve_or_create_entity(auth.user_id, host.0.id)?;
 
 
     let events: Vec<NewFlowEvent> = payload.rows.iter().map(|row| {
@@ -184,8 +184,8 @@ async fn submit_bulk_flows(
         }
     }).collect();
 
-   let results = domain.save_all_flow_events(events);
-   format!("{}",json!({"results": results.unwrap_or_default() }))
+   let results = domain.save_all_flow_events(events)?;
+   Ok(HttpResponse::Ok().json(json!({"results":results})))
 }
 
 // -----------------------------
@@ -197,16 +197,16 @@ async fn submit_flow(
     auth: AuthContext,
     //host: web::Data<crate::middleware::host::HostContext>,
     host: HostContext
-) -> impl Responder {
+) -> Result<HttpResponse,AppError> {
     let current_time = chrono::Utc::now().naive_utc();
     let timestamp = payload
         .timestamp
         .unwrap_or_else(|| current_time);
 
-    let entity_user_id = domain.resolve_or_create_entity(auth.user_id, host.0.id).unwrap();
+    let entity_user_id = domain.resolve_or_create_entity(auth.user_id, host.0.id)?;
 
-    let from_id = domain.resolve_entity(&payload.from_entity, host.0.id).unwrap();
-    let to_id   = domain.resolve_entity(&payload.to_entity, host.0.id).unwrap();
+    let from_id = domain.resolve_entity(&payload.from_entity, host.0.id)?;
+    let to_id   = domain.resolve_entity(&payload.to_entity, host.0.id)?;
     log::debug!("From: {:?}", from_id);
     log::debug!("To: {:?}", to_id);
 
@@ -225,23 +225,18 @@ async fn submit_flow(
         created_by: entity_user_id,
     };
 
-    match domain.record_flow(new_flow) {
-        Ok(flow) => HttpResponse::Ok().json(flow),
-        Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
-    }
+    Ok(HttpResponse::Ok().json(domain.record_flow(new_flow)?))
 }
 
 async fn get_entity_flows(
     domain: web::Data<LedgerDomain>,
     path: web::Path<String>,
     host: HostContext,
-
-) -> impl Responder {
-    let entity_id = path.into_inner();
-    match domain.get_flows_for_entity(host.0.id, &entity_id) {
-        Ok(flows) => HttpResponse::Ok().json(flows),
-        Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
-    }
+) -> Result<HttpResponse,AppError> {
+    let entity_id=path.into_inner();
+    let entity=domain.get_entity(&entity_id)?;
+    if entity.host_id != host.0.id {return Err(AppError::NotFound("Entity not found".into()));}
+    Ok(HttpResponse::Ok().json(domain.get_flows_for_entity(host.0.id,&entity_id)?))
 }
 
 #[derive(Deserialize)]

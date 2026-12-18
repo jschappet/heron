@@ -24,6 +24,9 @@ test('configuration precedence, relative CA paths, escaping and missing profiles
   fs.writeFileSync(path.join(dir, 'ca.pem'), ca);
   fs.writeFileSync(config, JSON.stringify({ DISCOVERY_URL: 'https://example.com/iot', DEVICE_TOKEN: 'test"token', ROOT_CA_FILE: 'ca.pem' }));
   assert.equal(loadConfig(config, {}).ROOT_CA, ca);
+  assert.equal(loadConfig(config, {}).DEVICE_TOKEN, undefined);
+  fs.writeFileSync(config, JSON.stringify({ DISCOVERY_URL: 'https://example.com/iot', ROOT_CA_FILE: 'ca.pem' }));
+  assert.equal(loadConfig(config, {}).ROOT_CA, ca);
   assert.equal(loadConfig(config, {}).REPORT_INTERVAL_SECONDS, 300);
   assert.equal(loadConfig(config, { REPORT_INTERVAL_SECONDS: '60' }).REPORT_INTERVAL_SECONDS, 60);
   for (const value of ['0', '-1', '1.5', 'no', '86401'])

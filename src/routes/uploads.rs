@@ -1,5 +1,5 @@
 use actix_multipart::Multipart;
-use actix_web::{Error, HttpResponse, Responder, Scope, web};
+use actix_web::{Error, HttpRequest, HttpResponse, Responder, Scope, web};
 use futures_util::StreamExt as _;
 use serde_json::json;
 use std::fs;
@@ -111,12 +111,69 @@ async fn cleanup_unreferenced(
     })))
 }
 
+// The request hostname can differ from the site's database identity on dev aliases.
+fn upload_request_origin(request: &HttpRequest) -> Result<reqwest::Url, Error> {
+    let authority = crate::dev_sites::request_host(request.headers())
+        .and_then(|host| host.parse::<actix_web::http::uri::Authority>().ok())
+        .ok_or_else(|| actix_web::error::ErrorBadRequest("Invalid upload host"))?;
+    let scheme = request.headers().get("X-Forwarded-Proto")
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| request.uri().scheme_str())
+        .unwrap_or(if request.app_config().secure() { "https" } else { "http" });
+    if !matches!(scheme, "http" | "https") || authority.as_str().contains('@') {
+        return Err(actix_web::error::ErrorBadRequest("Invalid upload origin"));
+    }
+    reqwest::Url::parse(&format!("{scheme}://{authority}/"))
+        .map_err(|_| actix_web::error::ErrorBadRequest("Invalid upload origin"))
+}
+
+// Use the configured public path, but keep the URL on the site that received the upload.
+fn upload_image_url(mut origin: reqwest::Url, prefix: &str, filename: &str) -> Result<String, Error> {
+    let directory = origin.join(prefix.trim())
+        .map_err(|_| actix_web::error::ErrorInternalServerError("Invalid upload URL"))?;
+    let path = directory.path().trim_matches('/');
+    let public_path = if path == "webroot" { "" } else { path.strip_prefix("webroot/").unwrap_or(path) };
+    let location = if public_path.is_empty() { format!("/{filename}") } else { format!("/{public_path}/{filename}") };
+    origin.set_path(&location);
+    Ok(origin.to_string())
+}
+
+#[cfg(test)]
+mod upload_url_tests {
+    use super::{upload_image_url, upload_request_origin};
+    use actix_web::test::TestRequest;
+
+    #[test]
+    fn upload_urls_stay_on_the_request_site() {
+        for hostname in ["mydev.regenerateskagit.org", "my.regenerateskagit.org"] {
+            let request = TestRequest::default()
+                .insert_header(("Host", "localhost:8582"))
+                .insert_header(("X-Forwarded-Host", hostname))
+                .insert_header(("X-Forwarded-Proto", "https"))
+                .to_http_request();
+            let origin = upload_request_origin(&request).unwrap();
+            for prefix in [
+                "/assets/images/uploads/",
+                "./webroot/assets/images/uploads",
+                "https://my.regenerateskagit.org/webroot/assets/images/uploads/",
+            ] {
+                assert_eq!(
+                    upload_image_url(origin.clone(), prefix, "photo.png").unwrap(),
+                    format!("https://{hostname}/assets/images/uploads/photo.png")
+                );
+            }
+        }
+    }
+}
+
 // #[post("")]
 async fn upload(
     mut payload: Multipart,
     data: web::Data<AppState>,
     _user: AuthContext,
+    request: HttpRequest,
 ) -> Result<impl Responder, Error> {
+    let origin = upload_request_origin(&request)?;
     // Ensure the upload directory exists
     let upload_dir = data.settings.web_config.upload_dir.clone();
     if let Err(e) = fs::create_dir_all(upload_dir.clone()) {
@@ -152,6 +209,7 @@ async fn upload(
         // Generate unique name
         let unique_name = format!("{}.{}", Uuid::new_v4(), ext);
         let filepath = format!("{}/{}", upload_dir, unique_name);
+        let public_url = upload_image_url(origin, &data.settings.web_config.image_site_path, &unique_name)?;
 
         // Write file to disk
         let mut f = tokio::fs::File::create(&filepath).await?;
@@ -159,8 +217,6 @@ async fn upload(
             let data = chunk?;
             f.write_all(&data).await?;
         }
-        let image_site_path = data.settings.web_config.image_site_path.clone();
-        let public_url = format!("{}/{}", image_site_path, unique_name);
         log::info!("Uploaded file saved as {}", filepath);
 
         return Ok(HttpResponse::Ok().json(json!({ "url": public_url })));

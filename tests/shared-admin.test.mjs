@@ -1,3 +1,4 @@
+import {installAlpineClient} from './helpers/alpine-client.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -80,17 +81,72 @@ test('both sites match the canonical source', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 test('shared API client sends uploads as multipart rather than JSON', async () => {
-  class TestFormData {}
+  const TestFormData = FormData;
   const requests = [];
   const context = vm.createContext({URLSearchParams, FormData:TestFormData, window:{}, console:{log(){}},
     document:{addEventListener(){}},localStorage:{getItem(){return null;}},
     fetch:async (url, options)=>{
-      if (!options) return {ok:true,json:async()=>[{key:'upload',url:'/api/upload/',method:'POST',auth:true}]};
+      if (url === '/api/config/capabilities') return {ok:true,json:async()=>[{key:'upload',url:'/api/upload/',method:'POST',auth:true}]};
       requests.push(options); return {ok:true,headers:{get:()=> 'application/json'},json:async()=>({url:'/uploads/example.png'})};
     }});
-  vm.runInContext(readFileSync(new URL('../alpine_custom.js',import.meta.url),'utf8'),context);
+  installAlpineClient(context);
   await vm.runInContext("apiCall('upload', {}, new FormData())",context);
   assert.ok(requests[0].body instanceof TestFormData);
-  assert.equal(requests[0].headers['Content-Type'],undefined);
+  assert.equal(requests[0].headers.has('Content-Type'),false);
   assert.equal(requests[0].credentials,'same-origin');
+});
+
+test('submission selects the page containing a missing required field without saving', async () => {
+  const calls = [];
+  const form = editor(async key => { calls.push(key); });
+  form.doc.body_md = '';
+  form.schema.fields[1].required = true;
+  form.schema.fields[1].label = 'Content';
+  const pages = [];
+  form.goToStep = async step => pages.push(step);
+  // Focus is optional in a non-browser test.
+  const sourceText = source('content-editor');
+  const context = vm.createContext({document:{getElementById:()=>null},window:{location:{pathname:'/my/'}},Alpine:{store:()=>({hasRole:()=>false})}});
+  vm.runInContext(sourceText,context);
+  const validation = vm.runInContext('documentForm().validateRequiredFields',context);
+  form.validateRequiredFields = validation;
+  assert.equal(await form.submit(),false);
+  assert.deepEqual(pages,[2]);
+  assert.deepEqual(calls,[]);
+  assert.equal(form.error,'Content is required before submitting.');
+});
+
+test('visual editor is reused across pages and keeps Markdown changes in the draft', async () => {
+  let options, instances = 0, destroyed = false;
+  class Editor {
+    constructor(value) { options = value; instances++; }
+    getMarkdown() { return '**Formatted story**'; }
+    destroy() { destroyed = true; }
+  }
+  const root = {}, element = {};
+  const context = vm.createContext({window:{location:{pathname:'/my/'},toastui:{Editor},removeEventListener(){}},
+    document:{documentElement:{classList:{contains:()=>false},dataset:{}}},
+    MutationObserver:class {observe(){} disconnect(){}}, Alpine:{store:()=>({hasRole:()=>false})}});
+  vm.runInContext(source('content-editor'),context);
+  const form = vm.runInContext('documentForm()',context);
+  form.$refs = {editorForm:root,visualEditor:{firstElementChild:element}};
+  form.$nextTick = async () => {};
+  form.schema.has_markdown = true; form.doc.body_md = 'Original Markdown';
+  await form.goToStep(2);
+  assert.equal(options.initialValue,'Original Markdown');
+  assert.equal(options.initialEditType,'wysiwyg');
+  assert.equal(options.usageStatistics,false);
+  options.events.change();
+  assert.equal(form.doc.body_md,'**Formatted story**');
+  await form.goToStep(3); await form.goToStep(2);
+  assert.equal(instances,1);
+  form.destroy(); assert.equal(destroyed,true);
+});
+
+test('missing visual-editor dependency leaves Markdown editing available', () => {
+  const form = editor(async()=>{});
+  form.$el = {}; form.schema.has_markdown = true;
+  form.mountEditor();
+  assert.equal(form.editorUnavailable,true);
+  assert.equal(form.doc.body_md,'Text');
 });

@@ -1,11 +1,15 @@
 config/application.toml
 local_database.db
+local_database.db-shm
+local_database.db-wal
+
 rv_api
 src/build_info.rs
 target/
 .env
-node_modules/*
+node_modules/
 db_backup.db
+
 # Local firmware credentials and generated configuration
 firmware/config.local.json
 firmware/*.local.pem

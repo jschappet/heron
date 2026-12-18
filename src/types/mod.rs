@@ -13,7 +13,7 @@ pub(crate) mod flow_query;
 
 pub(crate) mod method;
 
-pub use field_schema::{ FrontendSchema, load_frontend_schema};
+pub use field_schema::{ FrontendSchema, load_frontend_schema, with_workspace_defaults};
 mod auth_context;
 //pub use auth_context::{AdminContext, MembershipContext};
 
@@ -422,6 +422,24 @@ pub enum DocType {
     Transcript,
     Results,
     Experiment,
+    Interest,
+    BrainDump,
+    Spark,
+    Focus,
+    Brainstorm,
+    Act,
+    Invitation,
+    Participation,
+    MeetingPlan,
+    ExperimentStart,
+    EnterWorkspace,
+    EnterTaskNote,
+    Exploration,
+    Action,
+    Reflection,
+    Story,
+    Submission,
+    Config,
 }
 
 impl DocType {
@@ -436,6 +454,25 @@ impl DocType {
             DocType::Transcript => ("transcript", "Transcript"),
             DocType::Results => ("results", "Results"),
             DocType::Experiment => ("experiment", "Experiment"),
+            DocType::Interest => ("interest", "Interest"),
+            DocType::BrainDump => ("brain_dump", "Private brain dump"),
+            DocType::Spark => ("spark", "Spark"),
+            DocType::Focus => ("focus", "Focus"),
+            DocType::Brainstorm => ("brainstorm", "Brainstorm"),
+            DocType::Act => ("act", "Act"),
+            DocType::Invitation => ("invitation", "Invitation"),
+            DocType::Participation => ("participation", "Participation"),
+            DocType::MeetingPlan => ("meeting_plan", "Meeting plan"),
+            DocType::EnterWorkspace => ("enter_workspace", "Enter workspace"),
+            DocType::EnterTaskNote => ("enter_task_note", "Private Enter task note"),
+            DocType::ExperimentStart => ("experiment_start", "Experiment start"),
+            DocType::Exploration => ("exploration", "Exploration"),
+            DocType::Action => ("action", "Action"),
+            DocType::Reflection => ("reflection", "Reflection"),
+            DocType::Story => ("story", "Story"),
+            DocType::Config => ("config", "Config"),
+            DocType::Submission => ("submission", "Submission"),
+
         }
     }
 
@@ -458,6 +495,23 @@ impl DocType {
             DocType::Transcript,
             DocType::Results,
             DocType::Experiment,
+            DocType::Interest,
+            DocType::BrainDump,
+            DocType::Spark,
+            DocType::Focus,
+            DocType::Brainstorm,
+            DocType::Act,
+            DocType::Invitation,
+            DocType::Participation,
+            DocType::MeetingPlan,
+            DocType::ExperimentStart,
+            DocType::EnterWorkspace,
+            DocType::EnterTaskNote,
+            DocType::Exploration,
+            DocType::Action,
+            DocType::Reflection,
+            DocType::Story,
+            DocType::Submission,
         ]
         .into_iter()
         .map(|d| ConfigOption {
@@ -478,6 +532,23 @@ impl DocType {
             DocType::Transcript,
             DocType::Results,
             DocType::Experiment,
+            DocType::Interest,
+            DocType::BrainDump,
+            DocType::Spark,
+            DocType::Focus,
+            DocType::Brainstorm,
+            DocType::Act,
+            DocType::Invitation,
+            DocType::Participation,
+            DocType::MeetingPlan,
+            DocType::ExperimentStart,
+            DocType::EnterWorkspace,
+            DocType::EnterTaskNote,
+            DocType::Exploration,
+            DocType::Action,
+            DocType::Reflection,
+            DocType::Story,
+            DocType::Submission,
         ]
         .into_iter()
         .map(|d|  d.value())
@@ -499,6 +570,25 @@ impl FromSql<Text, Sqlite> for DocType {
             "transcript" => Ok(DocType::Transcript),
             "results" => Ok(DocType::Results),
             "experiment" => Ok(DocType::Experiment),
+            "interest" => Ok(DocType::Interest),
+            "brain_dump" => Ok(DocType::BrainDump),
+            "spark" => Ok(DocType::Spark),
+            "focus" => Ok(DocType::Focus),
+            "brainstorm" => Ok(DocType::Brainstorm),
+            "act" => Ok(DocType::Act),
+            "invitation" => Ok(DocType::Invitation),
+            "participation" => Ok(DocType::Participation),
+            "meeting_plan" => Ok(DocType::MeetingPlan),
+            "enter_workspace" => Ok(DocType::EnterWorkspace),
+            "enter_task_note" => Ok(DocType::EnterTaskNote),
+            "experiment_start" => Ok(DocType::ExperimentStart),
+            "exploration" => Ok(DocType::Exploration),
+            "action" => Ok(DocType::Action),
+            "reflection" => Ok(DocType::Reflection),
+            "story" => Ok(DocType::Story),
+            "config" => Ok(DocType::Config),
+            "submission" => Ok(DocType::Submission),
+
             other => Err(format!("Unknown DocType value: {}", other).into()),
         }
     }

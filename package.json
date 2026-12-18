@@ -6,7 +6,11 @@
     "flash-esp32": "utils/flash-esp32/index.js"
   },
   "dependencies": {
-    "csv-parse": "^6.1.0",
-    "tough-cookie": "^6.0.1"
+    "csv-parse": "^7.0.3",
+    "tough-cookie": "^6.0.1",
+    "vis-timeline": "8.5.6"
+  },
+  "engines": {
+    "node": ">=22.23.4 <23 || >=24.22.1 <25 || >=26.12.1 <27"
   }
 }

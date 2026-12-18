@@ -5,6 +5,12 @@ root = "../regen-skagit/dist"
 api_host = "regenerateskagit.org"
 
 [[dev_sites]]
+hostname = "dev.regenerateskagit.org"
+root = "../regen-skagit/dist"
+api_host = "regenerateskagit.org"
+
+
+[[dev_sites]]
 hostname = "revillage.localhost"
 root = "../revillage-society/dist"
 api_host = "revillagesociety.org"
@@ -13,3 +19,16 @@ api_host = "revillagesociety.org"
 hostname = "workshop.localhost"
 root = "../workshop.schappet.com/dist"
 api_host = "workshop.schappet.com"
+
+# Independent member-workspace host; create its host identity/membership separately.
+[[dev_sites]]
+hostname = "my.regen.localhost"
+root = "../my.regenerateskagit.org/dist"
+api_host = "my.regenerateskagit.org"
+
+
+# Independent member-workspace host; create its host identity/membership separately.
+[[dev_sites]]
+hostname = "mydev.regenerateskagit.org"
+root = "../my.regenerateskagit.org/dist"
+api_host = "my.regenerateskagit.org"

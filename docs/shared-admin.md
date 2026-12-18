@@ -1,7 +1,7 @@
 # Shared administration and contributor content
 
-Heron owns the canonical administration source in `shared/admin/`, plus the API
-client in `alpine_custom.js`. Both site repositories receive byte-identical copies
+Heron owns the canonical administration source in `shared/admin/`, the framework-independent
+API client in `shared/api/`, and its Alpine adapter in `alpine_custom.js`. Both site repositories receive byte-identical copies
 of common components, scripts, and admin pages. Their branding/layouts and content
 remain independent. ReVillage's existing source directory is retained.
 
@@ -89,3 +89,29 @@ Both Eleventy production builds were checked. Browser verification uses an
 isolated local API fixture with sample content; it does not modify real accounts,
 content, or role assignments. Production authentication/deployment remains a
 release smoke-test step.
+
+## Three-page content editor
+
+The shared editor separates metadata, Markdown content, and images into three
+pages. Required-field validation returns to the relevant page; incomplete drafts
+can still be saved from any page. The editor instance persists across page changes.
+
+Visual editing uses TOAST UI Editor 3.2.2 (pinned official CDN JS/CSS), chosen for
+its Markdown/WYSIWYG round trip, formatting toolbar, and image upload hook.
+Usage statistics are disabled. If the dependency cannot load or initialize, a
+Markdown textarea remains available. Images use the existing authenticated upload
+API and can be inserted from the image collection. Existing Markdown remains the
+stored/exported representation; visual edits may normalize Markdown formatting.
+
+New bylines default to the signed-in user's display name (username fallback).
+Only a current-site admin can override the byline. The backend preserves an
+existing byline for members and reviewers, uses the owner's name for missing
+legacy bylines, and prevents `meta.author` from overriding the protected column.
+This does not transfer document ownership.
+
+Shared screens use explicit light/dark foreground and background pairs and a
+saved theme toggle. This covers inputs, buttons, headings, muted text, and the
+visual editor. Both sites receive the same theme and editor files via synchronization.
+
+See [Shared API client](shared-api-client.md) for capability discovery, Svelte
+integration, typed imports, and export response modes.

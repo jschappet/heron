@@ -8,6 +8,7 @@
 #include <LittleFS.h>
 #include <esp_partition.h>
 #include <esp_timer.h>
+#include <esp_random.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -68,15 +69,30 @@ class Network {
 };
 
 struct Job { char json[2048]; char reportId[128]; uint64_t sequence; };
-struct Result { int status; uint64_t sequence; bool acknowledged; };
+struct Result { int status; uint64_t sequence; bool acknowledged; bool provisional; };
 
 class Reporter {
  public:
   Reporter() : store_("/littlefs/sensor-ring-v1"), ring_(store_) {}
   void begin(const String& device, const String& name, uint64_t boot, const char* firmware, const char* version,
-             const char* schema, const char* url, const char* token, const char* ca) {
+             const char* schema, const char* url, const char* ca) {
     device_ = device; name_ = name; boot_ = boot; firmware_ = firmware; version_ = version;
-    schema_ = schema; url_ = url; token_ = token; ca_ = ca;
+    schema_ = schema; url_ = url; ca_ = ca;
+    // Generate only with Wi-Fi enabled, so ESP32 hardware RNG has RF entropy.
+    // Separate persistent credentials for each backend URL; never print the token.
+    Preferences credentials;
+    char key[16]; snprintf(key, sizeof(key), "%015llx", (unsigned long long)(targetHash(url) & 0x0fffffffffffffffULL));
+    if (!credentials.begin("iot-credentials", false)) return;
+    token_ = credentials.getString(key, "");
+    if (token_.isEmpty() && WiFi.getMode() != WIFI_OFF) {
+      uint8_t random[32]; esp_fill_random(random, sizeof(random));
+      char encoded[65];
+      for (size_t i = 0; i < sizeof(random); ++i) snprintf(encoded + i * 2, 3, "%02x", random[i]);
+      token_ = encoded;
+      if (credentials.putString(key, token_) != 64) token_ = "";
+    }
+    credentials.end();
+    if (token_.length() != 64) { Serial.println("Device credential storage fault; reporting disabled."); return; }
     mounted_ = mountStorage();
     if (!mounted_ || !ring_.begin(targetHash(url))) Serial.println("Sensor storage fault: preserving filesystem; reporting disabled.");
     jobs_ = xQueueCreate(1, sizeof(Job)); results_ = xQueueCreate(1, sizeof(Result));
@@ -96,6 +112,7 @@ class Reporter {
   uint64_t pendingTouches() const { return ring_.state().pendingTouches; }
   int lastStatus() const { return lastStatus_; }
   void diagnostics(JsonDocument& doc) {
+    doc["pending_approval"] = provisional_;
     doc["wifi_connected"] = WiFi.status() == WL_CONNECTED;
     doc["clock_synchronized"] = clockReady();
     doc["storage_ready"] = mounted_ && ring_.ready();
@@ -159,7 +176,8 @@ class Reporter {
     Result result{};
     if (xQueueReceive(results_, &result, 0) == pdTRUE) {
       busy_ = false; lastStatus_ = result.status; lastAttempt_ = millis();
-      wait_ = result.acknowledged ? 250 : ((result.status == 401 || result.status == 403) ? 300000 : 30000);
+      wait_ = (result.provisional || result.status == 401 || result.status == 403 || result.status == 429) ? 10800000UL : (result.acknowledged ? 250 : 30000);
+      provisional_ = result.provisional;
       if (result.acknowledged) {
         if (result.sequence) ring_.acknowledge(result.sequence);
         else discoveryDue_ = false;
@@ -173,7 +191,7 @@ class Reporter {
     String ip = connected ? WiFi.localIP().toString() : "";
     if (connected && (!hadConnection_ || ip != lastIp_)) discoveryDue_ = true;
     hadConnection_ = connected; lastIp_ = ip;
-    if (!connected || !clockReady() || busy_ || !ring_.ready() || !strlen(token_) || !strlen(ca_)) return;
+    if (!connected || !clockReady() || busy_ || !ring_.ready() || token_.isEmpty() || !strlen(ca_)) return;
     if (static_cast<uint32_t>(millis() - lastAttempt_) < wait_) return;
     Job job{};
     JsonDocument doc;
@@ -218,7 +236,7 @@ class Reporter {
     Job job{};
     for (;;) {
       if (xQueueReceive(self->jobs_, &job, portMAX_DELAY) != pdTRUE) continue;
-      Result result{-1, job.sequence, false};
+      Result result{-1, job.sequence, false, false};
       NetworkClientSecure client; client.setCACert(self->ca_); client.setHandshakeTimeout(8);
       HTTPClient http; http.setConnectTimeout(5000); http.setTimeout(5000);
       if (http.begin(client, self->url_)) {
@@ -228,6 +246,7 @@ class Reporter {
         if (result.status >= 200 && result.status < 300 && http.getSize() >= 0 && http.getSize() <= 4096) {
           JsonDocument response;
           if (!deserializeJson(response, http.getString())) {
+            result.provisional = response["status"].is<const char*>() && !strcmp(response["status"].as<const char*>(), "provisional");
             result.acknowledged = response["ok"].is<bool>() && response["ok"].as<bool>() &&
               (!job.sequence || (response["report_id"].is<const char*>() && !strcmp(response["report_id"].as<const char*>(), job.reportId)));
           }
@@ -239,12 +258,12 @@ class Reporter {
   }
   FileStore store_;
   Ring<FileStore> ring_;
-  String device_, name_, lastIp_;
+  String device_, name_, lastIp_, token_;
   uint64_t boot_ = 0;
-  const char *firmware_, *version_, *schema_, *url_, *token_, *ca_;
+  const char *firmware_, *version_, *schema_, *url_, *ca_;
   QueueHandle_t jobs_ = nullptr, results_ = nullptr;
   Record inflight_{};
-  bool mounted_ = false, busy_ = false, hadConnection_ = false, discoveryDue_ = true;
+  bool provisional_ = false, mounted_ = false, busy_ = false, hadConnection_ = false, discoveryDue_ = true;
   uint32_t lastAttempt_ = 0, wait_ = 0, lostWindows_ = 0;
   int lastStatus_ = 0;
 };

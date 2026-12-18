@@ -6,7 +6,7 @@ use actix_session::{SessionMiddleware, storage::CookieSessionStore};
 use actix_web::cookie::{ Key, SameSite};
 
 mod dev_sites;
-use diesel::r2d2::{ConnectionManager, Pool};
+
 use dotenvy;
 //mod offers;
 mod types;
@@ -27,7 +27,6 @@ mod middleware;
 //use weekly_answers::{insert_weekly_answers, get_answers_by_question, NewWeeklyAnswer};
 
 //use diesel::r2d2::{self, ConnectionManager};
-use diesel::SqliteConnection;
 use handlebars::Handlebars;
 use crate::domains::draft_domain::DraftDomain;
 use crate::domains::ledger_domain::LedgerDomain;
@@ -61,6 +60,29 @@ use std::time::Instant;
 mod validator;
 
 
+fn check_smtp_login(smtp: &crate::settings::SmtpConfig) -> std::io::Result<()> {
+    use lettre::{SmtpTransport, transport::smtp::authentication::Credentials};
+
+    if smtp.server.trim().is_empty() || smtp.port == 0
+        || smtp.username.trim().is_empty() || smtp.password.is_empty()
+    {
+        return Err(std::io::Error::other("SMTP connection settings are incomplete"));
+    }
+    let transport = SmtpTransport::relay(&smtp.server)
+        .map_err(|_| std::io::Error::other("Invalid SMTP relay configuration"))?
+        .port(smtp.port)
+        .timeout(Some(std::time::Duration::from_secs(5)))
+        .credentials(Credentials::new(smtp.username.clone(), smtp.password.clone()))
+        .build();
+    match transport.test_connection() {
+        Ok(true) => {
+            println!("SMTP authentication and NOOP succeeded. No mail was sent.");
+            Ok(())
+        }
+        _ => Err(std::io::Error::other("SMTP connection, authentication, or NOOP failed")),
+    }
+}
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
 
@@ -70,6 +92,11 @@ async fn main() -> std::io::Result<()> {
 
     let settings = Settings::new()
         .expect("Config failed to load");
+
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-smtp")) {
+        return check_smtp_login(&settings.smtp);
+    }
+
 
 // 2️⃣ Print route registry after scopes are built
 // {
@@ -94,10 +121,8 @@ async fn main() -> std::io::Result<()> {
 
     let database_url = settings.database.url.clone();
     
-    let manager = ConnectionManager::<SqliteConnection>::new(database_url);
-    let pool = Pool::builder()
-        .build(manager)
-        .expect("Failed to create pool.");
+    let pool = crate::db::create_pool(&database_url)
+        .expect("Failed to configure SQLite connection pool.");
 
     {
         let mut conn = pool.get().expect("Failed to get DB connection");
@@ -154,7 +179,7 @@ async fn main() -> std::io::Result<()> {
             key,
         )
         .cookie_name(settings.web_config.cookie_name.clone()) // name of the cookie
-        .cookie_secure(false)  // allow local HTTP
+        .cookie_secure(!cfg!(debug_assertions)) // HTTP only for local debug builds
         .cookie_http_only(true)
         .cookie_same_site(SameSite::Lax)
         //.cookie_max_age(Duration::days(30)) // <-- 30-day session
@@ -200,6 +225,7 @@ async fn main() -> std::io::Result<()> {
         // Conditionally include static files in development
 
         if cfg!(debug_assertions) {
+            app = app.service(dev_sites::shared_assets(std::path::Path::new("./webroot")));
             for site in &dev_sites {
                 app = app.service(dev_sites::static_files(
                     site.root.clone(), Some(site.hostname.clone()),

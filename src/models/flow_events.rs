@@ -1,6 +1,8 @@
 use crate::{schema::flow_actions, schema::flow_events, types::JsonField};
 use chrono::NaiveDateTime;
 use diesel::prelude::*;
+use crate::models::draft_graph::PUBLIC_FLOW;
+use diesel::{dsl::sql, sql_types::Bool};
 use diesel::sqlite::SqliteConnection;
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +74,7 @@ pub fn create_flow_event(
 
 pub fn get_flow_events(conn: &mut SqliteConnection) -> QueryResult<Vec<FlowEvent>> {
     flow_events::table
+        .filter(sql::<Bool>(PUBLIC_FLOW))
         .order(flow_events::timestamp.asc())
         .select(FlowEvent::as_select())
         .load(conn)
@@ -84,6 +87,7 @@ pub fn get_flows_for_entity(
     use crate::schema::flow_events::dsl::*;
 
     flow_events
+        .filter(sql::<Bool>(PUBLIC_FLOW))
         .filter(from_entity.eq(entity_id).or(to_entity.eq(entity_id)))
         .order(timestamp.asc())
         .load(conn)
@@ -96,6 +100,7 @@ pub fn get_flows_by_resource(
     use crate::schema::flow_events::dsl::*;
 
     flow_events
+        .filter(sql::<Bool>(PUBLIC_FLOW))
         .filter(resource_type.eq(resource))
         .order(timestamp.asc())
         .load(conn)

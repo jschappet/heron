@@ -1,4 +1,6 @@
 use actix_session::Session;
+use diesel::Connection;
+use super::meshcore_invites;
 use actix_web::{HttpRequest, HttpResponse, Scope, web};
 use serde_json::json;
 
@@ -27,6 +29,7 @@ async fn register_new_user(
     data: web::Data<AppState>,
     req: HttpRequest,
     payload: Either<web::Json<RegisterData>, web::Form<RegisterData>>,
+    session: Session,
 ) -> Result<HttpResponse, AppError> {
 
     let incoming_host = require_host(&req).await.unwrap(); // safe because fallback exists
@@ -43,14 +46,30 @@ async fn register_new_user(
     log::info!("Registering new user: {}", form.username);
     // Check if email or username exists
 
-    users::register_user(
+    let invite = if incoming_host.host_name == "regenerateskagit.org" {
+        session.get::<String>(meshcore_invites::SESSION_KEY)
+            .map_err(|_| AppError::Internal("Could not load MeshCore invite".into()))?
+    } else {
+        None
+    };
+    let result = users::register_user(
         &mut conn,
         &form.username.to_ascii_lowercase(),
         &form.email.to_ascii_lowercase(),
         base_url, 
         site_name, 
-        &data.settings.clone(),
-    )?;
+        &data.settings,
+        |conn, user_id| {
+            if let Some(id) = &invite {
+                meshcore_invites::reserve(conn, incoming_host.id, id, user_id)?;
+            }
+            Ok(())
+        },
+    );
+    if invite.is_some() && (result.is_ok() || matches!(&result, Err(AppError::NotFound(_)))) {
+        session.remove(meshcore_invites::SESSION_KEY);
+    }
+    result?;
 
     Ok(HttpResponse::Ok().body("User registered successfully"))
 }
@@ -62,14 +81,21 @@ async fn verify_account(
     let mut conn = data.db_conn()?;
     let token = token.into_inner();
 
-    match verify_user_token(&mut conn, &token, TokenPurpose::VerifyAccount) {
-        Ok(user_id) => {
-            users::activate_user(&mut conn, user_id)?;
-            log::info!("User account verified for user_id: {}", user_id);
+    let verification = conn.immediate_transaction::<_, AppError, _>(|conn| {
+        let user_id = match verify_user_token(conn, &token, TokenPurpose::VerifyAccount) {
+            Ok(user_id) => user_id,
+            Err(error) => return Ok(Err(error)),
+        };
+        users::activate_user(conn, user_id)?;
+        let linked = meshcore_invites::link_verified_user(conn, user_id)?;
+        log::info!("User account verified for user_id: {}", user_id);
+        Ok(Ok(linked))
+    })?;
 
-            Ok(HttpResponse::Found()
-                .append_header(("Location", "/login/?verified=1"))
-                .finish())
+    match verification {
+        Ok(linked) => {
+            let location = if linked { "/login/?verified=1&meshcore=1" } else { "/login/?verified=1" };
+            Ok(HttpResponse::Found().append_header(("Location", location)).finish())
         }
         Err(e) => {
             log::warn!("Failed to verify account: {}", e);
@@ -111,6 +137,7 @@ struct LoginData {
 }
 
 async fn login(
+    host: crate::middleware::host::HostContext,
     session: Session,
     form: web::Form<LoginData>,
     data: web::Data<AppState>,
@@ -124,6 +151,7 @@ async fn login(
                 log::warn!("User {} is not active", user.id);
                 return Err(AppError::Auth(AuthError::Forbidden("Inactive user")));
             }
+            crate::models::memberships::ensure_initial_membership(&mut conn, user.id, host.0.id)?;
             // store user id in session
             log::info!("User {} logged in {}", user.username, user.id);
             session
@@ -156,6 +184,7 @@ async fn logout(session: Session) -> Result<HttpResponse, AppError> {
 
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
+        .configure(|cfg| super::member_password_reset::configure(cfg, path))
         .service(register(
             "register_new_user",
             Method::POST,
