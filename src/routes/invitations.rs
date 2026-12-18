@@ -914,11 +914,15 @@ mod tests {
             assert_eq!(result.as_array().unwrap().len(), usize::from(audience == "public"));
             let map_places = body(map(9).await.unwrap()).await;
             assert_eq!(map_places.as_array().unwrap().len(), usize::from(audience == "public"));
+            let owner_places = body(map(7).await.unwrap()).await;
+            assert_eq!(owner_places.as_array().unwrap().len(), usize::from(audience == "public"));
             if audience == "public" {
+                assert_eq!(map_places[0]["is_mine"], false);
+                assert_eq!(owner_places[0]["id"], map_places[0]["id"]);
+                assert_eq!(owner_places[0]["is_mine"], true);
                 assert_eq!(map_places[0]["viewer_id"], root);
                 assert_eq!(map_places[0]["latitude"], 48.4);
                 assert!(map_places[0].get("metadata").is_none());
-                assert_eq!(body(map(7).await.unwrap()).await, json!([]));
                 assert_eq!(result[0]["title"], "A nearby story");
                 assert!(result[0].get("metadata").is_none());
                 assert_eq!(body(feed(7, json!({})).await.unwrap()).await[0]["kind"], "story");
@@ -926,25 +930,35 @@ mod tests {
                 assert_eq!(body(feed(9, json!({"latitude": 47.0, "longitude": -122.3})).await.unwrap()).await, json!([]));
             }
         }
-        let approved = {
+        let pending = {
             let mut conn = f.data.db_conn().unwrap();
             let payload: NewDraft = serde_json::from_value(json!({
                 "doc_type": "experiment", "title": "Reviewed map story", "body_md": "Story",
                 "host_id": 1, "submitted_by": 7,
                 "meta": {"journey_version": 1, "latitude": 48.5, "longitude": -122.4}
             })).unwrap();
-            let draft = crate::services::draft_service::DraftService::create_draft(&mut conn, &payload).unwrap();
-            crate::models::drafts::approve_draft(&mut conn, draft.id, 8).unwrap()
+            crate::services::draft_service::DraftService::create_draft(&mut conn, &payload).unwrap()
         };
         assert_eq!(body(map(9).await.unwrap()).await, json!([]));
+        let approved = {
+            let mut conn = f.data.db_conn().unwrap();
+            crate::models::drafts::approve_draft(&mut conn, pending.id, 8).unwrap()
+        };
+        let reviewed = body(map(9).await.unwrap()).await;
+        assert_eq!(reviewed.as_array().unwrap().len(), 1);
+        assert_eq!(reviewed[0]["title"], "Reviewed map story");
+        assert_eq!(reviewed[0]["longitude"], -122.4);
+        assert_eq!(reviewed[0]["is_mine"], false);
+        let owned = body(map(7).await.unwrap()).await;
+        assert_eq!(owned.as_array().unwrap().len(), 1);
+        assert_eq!(owned[0]["id"], reviewed[0]["id"]);
+        assert_eq!(owned[0]["is_mine"], true);
         {
             let mut conn = f.data.db_conn().unwrap();
             crate::models::drafts::deploy_draft(&mut conn, approved.id, 8).unwrap();
         }
-        let map_places = body(map(9).await.unwrap()).await;
-        assert_eq!(map_places[0]["title"], "Reviewed map story");
-        assert_eq!(map_places[0]["longitude"], -122.4);
-        assert_eq!(body(map(7).await.unwrap()).await, json!([]));
+        assert_eq!(body(map(9).await.unwrap()).await, reviewed);
+        assert_eq!(body(map(7).await.unwrap()).await, owned);
     }
 
     #[actix_web::test]
