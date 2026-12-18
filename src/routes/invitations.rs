@@ -826,6 +826,9 @@ mod tests {
         .await;
         assert_eq!(first, second);
         assert_eq!(first["status"], "accepted");
+        let shared = body(super::super::experiment_viewer::collaborations(f.data.clone(), host(1), auth(8)).await.unwrap()).await;
+        assert_eq!(shared, json!([{"document_id":f.experiment,"title":"Seed experiment"}]));
+
         use super::super::member_feed::{self, Location};
         for (host_id, user, expected) in [(1, 7, 1), (1, 8, 1), (1, 9, 0)] {
             let response = member_feed::get(
@@ -896,6 +899,8 @@ mod tests {
         };
         let nearby = json!({"latitude": 48.5, "longitude": -122.3});
         assert_eq!(body(feed(9, nearby.clone()).await.unwrap()).await, json!([]));
+        let map = |user| member_feed::experiment_map(f.data.clone(), auth(user), host(1));
+        assert_eq!(body(map(9).await.unwrap()).await, json!([]));
         for audience in ["public", "private"] {
             experiment_viewer::publish(
                 f.data.clone(), host(1), auth(7), web::Path::from(root.clone()),
@@ -907,7 +912,13 @@ mod tests {
             ).await.unwrap();
             let result = body(feed(9, nearby.clone()).await.unwrap()).await;
             assert_eq!(result.as_array().unwrap().len(), usize::from(audience == "public"));
+            let map_places = body(map(9).await.unwrap()).await;
+            assert_eq!(map_places.as_array().unwrap().len(), usize::from(audience == "public"));
             if audience == "public" {
+                assert_eq!(map_places[0]["viewer_id"], root);
+                assert_eq!(map_places[0]["latitude"], 48.4);
+                assert!(map_places[0].get("metadata").is_none());
+                assert_eq!(body(map(7).await.unwrap()).await, json!([]));
                 assert_eq!(result[0]["title"], "A nearby story");
                 assert!(result[0].get("metadata").is_none());
                 assert_eq!(body(feed(7, json!({})).await.unwrap()).await[0]["kind"], "story");
@@ -915,6 +926,25 @@ mod tests {
                 assert_eq!(body(feed(9, json!({"latitude": 47.0, "longitude": -122.3})).await.unwrap()).await, json!([]));
             }
         }
+        let approved = {
+            let mut conn = f.data.db_conn().unwrap();
+            let payload: NewDraft = serde_json::from_value(json!({
+                "doc_type": "experiment", "title": "Reviewed map story", "body_md": "Story",
+                "host_id": 1, "submitted_by": 7,
+                "meta": {"journey_version": 1, "latitude": 48.5, "longitude": -122.4}
+            })).unwrap();
+            let draft = crate::services::draft_service::DraftService::create_draft(&mut conn, &payload).unwrap();
+            crate::models::drafts::approve_draft(&mut conn, draft.id, 8).unwrap()
+        };
+        assert_eq!(body(map(9).await.unwrap()).await, json!([]));
+        {
+            let mut conn = f.data.db_conn().unwrap();
+            crate::models::drafts::deploy_draft(&mut conn, approved.id, 8).unwrap();
+        }
+        let map_places = body(map(9).await.unwrap()).await;
+        assert_eq!(map_places[0]["title"], "Reviewed map story");
+        assert_eq!(map_places[0]["longitude"], -122.4);
+        assert_eq!(body(map(7).await.unwrap()).await, json!([]));
     }
 
     #[actix_web::test]
@@ -1321,8 +1351,18 @@ mod tests {
          let response=actix_web::test::call_service(&app,actix_web::test::TestRequest::get().uri(&format!("/api/experiment-invitations/{feedback}")).to_request()).await;
          assert!(response.status().is_success());let public:serde_json::Value=actix_web::test::read_body_json(response).await;assert_eq!(public["purpose"],"feedback");assert!(public.get("members").is_none());
         }
+        let collaboration_list=|user| experiment_viewer::collaborations(f.data.clone(),host(1),auth(user));
+        assert_eq!(body(collaboration_list(9).await.unwrap()).await,json!([]));
+        assert!(experiment_viewer::view(f.data.clone(),host(1),web::Path::from(root.clone()),Some(auth(9))).await.is_err());
         for _ in 0..2 {definitions::accept(f.data.clone(),host(1),auth(8),web::Path::from(follow.clone())).await.unwrap();}
         definitions::accept(f.data.clone(),host(1),auth(9),web::Path::from(collab.clone())).await.unwrap();
+        assert_eq!(body(collaboration_list(9).await.unwrap()).await,json!([{"document_id":root,"title":"Seed experiment"}]));
+        assert_eq!(body(collaboration_list(8).await.unwrap()).await,json!([]));
+        let before_publication=body(experiment_viewer::view(f.data.clone(),host(1),web::Path::from(root.clone()),Some(auth(9))).await.unwrap()).await;
+        assert_eq!(before_publication["collaboration"]["title"],"Seed experiment");
+        assert_eq!(before_publication["sections"],json!([]));
+        assert!(!before_publication.to_string().contains("Private notes"));
+
         assert!(definitions::accept(f.data.clone(),host(1),auth(8),web::Path::from(feedback.clone())).await.is_err());
         let collab_group=created[0]["group_id"].as_str().unwrap().to_owned();
         let follow_group=created[1]["group_id"].as_str().unwrap().to_owned();
@@ -1344,6 +1384,7 @@ mod tests {
         let actor={let mut c=f.data.db_conn().unwrap();LedgerService::get_user_entity_id(&mut c,1,9).unwrap()};
         assert!(definitions::remove(f.data.clone(),host(1),auth(8),web::Path::from((root.clone(),collab_group.clone(),actor.clone()))).await.is_err());
         definitions::remove(f.data.clone(),host(1),auth(7),web::Path::from((root.clone(),collab_group.clone(),actor))).await.unwrap();
+        assert_eq!(body(collaboration_list(9).await.unwrap()).await,json!([]));
         assert!(experiment_viewer::view(f.data.clone(),host(1),web::Path::from(root.clone()),Some(auth(9))).await.is_err());
         assert!(definitions::accept(f.data.clone(),host(1),auth(9),web::Path::from(collab.clone())).await.is_err());
         let response_id=Uuid::new_v4();let response=||web::Json(member_shares::Respond{id:response_id,kind:"outcome".into(),body:"We started composting every week.".into(),name:String::new()});
@@ -1351,8 +1392,40 @@ mod tests {
         let overview=body(definitions::list(f.data.clone(),host(1),auth(7),web::Path::from(root.clone())).await.unwrap()).await;
         let feedback_row=overview["invitations"].as_array().unwrap().iter().find(|i|i["purpose"]=="feedback").unwrap();
         assert_eq!(feedback_row["responses"].as_array().unwrap().len(),1);assert!(feedback_row["members"].as_array().unwrap().is_empty());
-        let public=body(definitions::view(f.data.clone(),host(1),web::Path::from(feedback),None).await.unwrap()).await;
+        let public=body(definitions::view(f.data.clone(),host(1),web::Path::from(feedback.clone()),None).await.unwrap()).await;
         assert!(!public.to_string().contains("composting"));assert!(public.get("members").is_none());
+        let direct_share = body(member_shares::create(f.data.clone(), host(1), auth(7), web::Json(member_shares::Create {
+            document_id: f.experiment, title: "Seed experiment".into(),
+            description: "A public experiment in the garden.".into(),
+            image: None, body: "Public story".into(),
+        })).await.unwrap()).await;
+        for share in [feedback.as_str(), direct_share["id"].as_str().unwrap()] {
+            f.data.rate_limiter.lock().unwrap().clear();
+            let response = member_shares::respond(
+                f.data.clone(), host(1), web::Path::from(share.to_owned()),
+                actix_web::test::TestRequest::default().to_http_request(),
+                web::Json(member_shares::Respond {
+                    id: Uuid::new_v4(), kind: "feedback".into(),
+                    body: "Private feedback text".into(), name: "Visitor".into(),
+                }),
+            ).await.unwrap();
+            assert_eq!(response.status(), actix_web::http::StatusCode::CREATED);
+        }
+        let graph = body(crate::routes::drafts_api::get_graph_api(f.data.clone(), auth(7), host(1)).await.unwrap()).await;
+        assert_eq!(graph["feedback_counts"][&root], 2);
+        assert!(!graph.to_string().contains("Private feedback text"));
+        let other_graph = body(crate::routes::drafts_api::get_graph_api(f.data.clone(), auth(8), host(1)).await.unwrap()).await;
+        assert_eq!(other_graph["feedback_counts"], json!({}));
+        let mut conn = f.data.db_conn().unwrap();
+        assert!(member_shares::experiment_feedback_counts(&mut conn, 2, 7).unwrap().is_empty());
+        drop(conn);
+        let feedback_group = feedback_row["group_id"].as_str().unwrap().to_owned();
+        definitions::close(f.data.clone(), host(1), auth(7), web::Path::from((root.clone(), feedback_group))).await.unwrap();
+        let overview = body(definitions::list(f.data.clone(), host(1), auth(7), web::Path::from(root.clone())).await.unwrap()).await;
+        let closed = overview["invitations"].as_array().unwrap().iter().find(|row| row["purpose"] == "feedback").unwrap();
+        assert_eq!(closed["active"], false);
+        assert_eq!(closed["responses"].as_array().unwrap().len(), 2);
+        assert!(closed["url"].is_null());
         let wrong_group=web::Json(Publish{sections:vec![Selection{document_id:f.experiment,revision_id:Uuid::parse_str(&revision).unwrap(),audience:"group".into(),group_ids:vec![Uuid::new_v4()]}]});
         assert!(experiment_viewer::publish(f.data.clone(),host(1),auth(7),web::Path::from(root.clone()),wrong_group).await.is_err());
         definitions::accept(f.data.clone(),host(1),auth(8),web::Path::from(created[3]["share_id"].as_str().unwrap().to_owned())).await.unwrap();

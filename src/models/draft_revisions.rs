@@ -89,10 +89,32 @@ pub fn append(
     actor: i32,
     kind: &str,
 ) -> QueryResult<Draft> {
-    use crate::schema::drafts;
     let mut payload = payload.clone();
     payload.store_tags(None);
-    let payload = &payload;
+    append_revision(conn, id, &payload, actor, kind)
+}
+
+/// Store the supplied metadata verbatim while keeping the derived tag column current.
+pub fn append_raw(
+    conn: &mut SqliteConnection,
+    id: i32,
+    mut payload: NewDraft,
+    actor: i32,
+) -> QueryResult<Draft> {
+    let raw_meta = payload.meta.clone();
+    payload.store_tags(None);
+    payload.meta = raw_meta;
+    append_revision(conn, id, &payload, actor, "edit")
+}
+
+fn append_revision(
+    conn: &mut SqliteConnection,
+    id: i32,
+    payload: &NewDraft,
+    actor: i32,
+    kind: &str,
+) -> QueryResult<Draft> {
+    use crate::schema::drafts;
     conn.transaction(|conn| {
  diesel::sql_query("UPDATE draft_documents SET current_draft_id = current_draft_id WHERE 0").execute(conn)?;
    let current_id = head(conn,id)?;
@@ -368,6 +390,7 @@ mod tests {
             "participation",
             "meeting_plan",
             "experiment_start",
+            "enter_workspace",
             "exploration",
             "action",
             "reflection",

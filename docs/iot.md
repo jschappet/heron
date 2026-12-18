@@ -125,6 +125,11 @@ access to the request's host. Device tokens are upload-only. Prefix the paths be
   and the parsed `reading` object. Results are newest insertion first. Follow
   `?before_id=<next_before_id>&limit=100` for the next page; null means no more.
   Default limit is 100, maximum 500. Unknown devices return an empty metric list.
+- Pass `since` and `until` as inclusive Unix seconds to filter by observation
+  time. Windowed results are ordered by observation time descending, then ID
+  descending for ties. To continue, keep both bounds and pass
+  `before_observed_at=<next_before_observed_at>&before_id=<next_before_id>`.
+  Both cursor fields are null on the last page.
 
 The new device-table migration runs at startup. Devices with existing metrics but
 no new registration are listed with null name/URL until their next successful

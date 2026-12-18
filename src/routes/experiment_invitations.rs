@@ -118,11 +118,16 @@ pub(crate) async fn list(
   .bind::<Text,_>(&group.id).bind::<Integer,_>(host.0.id).load::<Member>(&mut c)?;
         let history=diesel::sql_query("SELECT f.id,f.resource_type,CAST(f.timestamp AS TEXT) AS timestamp,f.from_entity AS actor,CASE WHEN a.entity_type='private_actor' THEN 'Anonymous visitor' ELSE COALESCE((SELECT COALESCE(json_extract(u.user_details,'$.display_name'),u.username) FROM entity_users eu JOIN users u ON u.id=eu.user_id WHERE eu.entity_id=f.from_entity LIMIT 1),a.name) END AS actor_name,f.details FROM flow_events f JOIN entities a ON a.id=f.from_entity AND a.host_id=f.host_id WHERE f.to_entity=? AND f.host_id=? ORDER BY f.recorded_at DESC,f.id DESC LIMIT 100")
   .bind::<Text,_>(&group.id).bind::<Integer,_>(host.0.id).load::<History>(&mut c)?;
-        let responses = if let Some(s) = share.as_ref() {
-            diesel::sql_query("SELECT id,kind,body,name,created_at FROM member_share_responses WHERE share_id=? ORDER BY created_at DESC,id DESC").bind::<Text,_>(&s.id).load::<Feedback>(&mut c)?
-        } else {
-            vec![]
-        };
+        let responses = diesel::sql_query(
+            "SELECT r.id,r.kind,r.body,r.name,r.created_at FROM member_share_responses r
+             JOIN member_shares s ON s.id=r.share_id
+             WHERE s.document_id=? AND s.host_id=? AND s.owner_id=? AND s.document_type='invitation'
+             ORDER BY r.created_at DESC,r.id DESC",
+        )
+        .bind::<Text,_>(&group.invitation_id)
+        .bind::<Integer,_>(host.0.id)
+        .bind::<Integer,_>(auth.user_id)
+        .load::<Feedback>(&mut c)?;
         invitations.push(json!({"responses":responses,"document_id":group.invitation_id,"revision_id":revision.revision_id,"group_id":group.id,"purpose":group.role,"active":group.active,"title":draft.title,"body":draft.body_md,
    "description":share.as_ref().map(|s|s.description.clone()).unwrap_or_default(),"image":share.as_ref().map(|s|s.image.clone()).unwrap_or_default(),"share_id":share.as_ref().map(|s|s.id.clone()),
    "url":share.map(|s|super::member_shares::absolute(&host.0.base_url,&format!("/api/shares/{}/preview",s.id))).transpose()?,"members":members,"history":history}));

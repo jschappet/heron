@@ -57,7 +57,7 @@ pub(crate) fn experiment(conn: &mut SqliteConnection, id: &str, host: i32) -> Re
     }
     Ok(draft)
 }
-fn belongs(draft: &Draft, id: &str) -> bool {
+pub(super) fn belongs(draft: &Draft, id: &str) -> bool {
     draft
         .meta
         .as_ref()
@@ -180,6 +180,17 @@ pub(super) fn section_visible(audience: &str, group_ids: &str, owner: bool, memb
                 .any(|group| memberships.contains(group)))
 }
 
+pub(crate) async fn collaborations(
+    data: web::Data<AppState>,
+    host: HostContext,
+    auth: AuthContext,
+) -> Result<HttpResponse, AppError> {
+    crate::validator::require_role_for_host(&auth, host.0.id, &[MemberRole::Member, MemberRole::Reviewer, MemberRole::Admin])?;
+    let mut conn = data.db_conn()?;
+    let experiments = crate::models::role_groups::collaborating_experiments(&mut conn, host.0.id, auth.user_id, None)?;
+    Ok(HttpResponse::Ok().insert_header(("Cache-Control", "private, no-store")).json(experiments))
+}
+
 pub(crate) async fn view(
     data: web::Data<AppState>,
     host: HostContext,
@@ -193,13 +204,16 @@ pub(crate) async fn view(
         let memberships=if let Some(a)=auth.as_ref(){crate::models::role_groups::memberships(conn,&id,host.0.id,a.user_id)?}else{vec![]};
         let group=!memberships.is_empty();
         let sections=sections(conn,&id)?.into_iter().filter(|s|section_visible(&s.audience,&s.group_ids,owner,&memberships)).collect::<Vec<_>>();
-        if sections.is_empty()&&!owner{return Err(AppError::NotFound("No shared sections are available. Sign in to view sections shared with your invitation role groups.".into()));}
+        let collaboration=if let Some(a)=auth.as_ref().filter(|_|group){
+            crate::models::role_groups::collaborating_experiments(conn,host.0.id,a.user_id,Some(&id))?.pop()
+        }else{None};
+        if sections.is_empty()&&!owner&&collaboration.is_none(){return Err(AppError::NotFound("No shared sections are available. Sign in to view sections shared with your invitation role groups.".into()));}
         #[derive(QueryableByName)]
         struct ResponseLink { #[diesel(sql_type=Text)] id:String }
         let response_share_id=diesel::sql_query("SELECT id FROM member_shares WHERE document_id=? AND host_id=? AND owner_id=? AND document_type='experiment' AND active=1")
             .bind::<Text,_>(&*id).bind::<diesel::sql_types::Integer,_>(host.0.id).bind::<diesel::sql_types::Integer,_>(root.submitted_by)
             .get_result::<ResponseLink>(conn).optional()?.map(|s|s.id);
-        Ok(json!({"sections":sections,"is_owner":owner,"group_access":group,"response_share_id":response_share_id}))
+        Ok(json!({"sections":sections,"is_owner":owner,"group_access":group,"collaboration":collaboration,"response_share_id":response_share_id}))
     })?;
     Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "private, no-store"))
@@ -207,6 +221,14 @@ pub(crate) async fn view(
 }
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
+        .service(register(
+            "experiment_collaborations",
+            crate::types::method::Method::GET,
+            path.as_str(),
+            "collaborations",
+            collaborations,
+            MemberRole::Member,
+        ))
         .service(register(
             "experiment_view",
             crate::types::method::Method::GET,

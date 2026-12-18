@@ -121,7 +121,7 @@ async fn mark_read(
     Ok(HttpResponse::Ok().json(result))
 }
 
-fn sender(settings: &crate::settings::Settings, site_name: &str) -> Result<Mailbox, AppError> {
+pub(super) fn sender(settings: &crate::settings::Settings, site_name: &str) -> Result<Mailbox, AppError> {
     let configured = if settings.email.smtp_from_email.trim().is_empty() {
         &settings.smtp.username
     } else {

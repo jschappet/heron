@@ -1,6 +1,6 @@
 //! Rebuildable ledger projection. Document snapshots remain authoritative.
 use crate::models::{draft_revisions, drafts::Draft};
-use crate::types::JsonField;
+use crate::types::{DocType, JsonField};
 use diesel::{
     prelude::*,
     sql_types::{Integer, Nullable, Text},
@@ -233,6 +233,9 @@ struct Candidate {
 
 /// Called inside the same transaction that saves a revision.
 pub fn sync_revision(conn: &mut SqliteConnection, draft: &Draft) -> QueryResult<()> {
+    if draft.doc_type == DocType::Config {
+        return Ok(());
+    }
     let revision = draft_revisions::metadata(conn, draft.id)?;
     ensure_node(conn, draft, &revision.document_id)?;
     index_revision(conn, draft, &revision)?;
@@ -256,7 +259,7 @@ pub fn sync_revision(conn: &mut SqliteConnection, draft: &Draft) -> QueryResult<
 /// not an edit; malformed historical links stay in their original snapshot.
 fn repair_owner(conn: &mut SqliteConnection, user: i32, host: i32) -> QueryResult<()> {
     let missing=diesel::sql_query("SELECT s.id FROM drafts s JOIN draft_revision_records r ON r.draft_id=s.id
-        WHERE s.submitted_by=? AND s.host_id=? AND NOT EXISTS(SELECT 1 FROM draft_graph_revisions i WHERE i.revision_id=r.revision_id)")
+        WHERE s.submitted_by=? AND s.host_id=? AND s.doc_type!='config' AND NOT EXISTS(SELECT 1 FROM draft_graph_revisions i WHERE i.revision_id=r.revision_id)")
         .bind::<Integer,_>(user).bind::<Integer,_>(host).load::<RowId>(conn)?;
     for row in missing {
         let snapshot: Draft = crate::schema::drafts::table.find(row.id).first(conn)?;
@@ -327,7 +330,7 @@ pub struct Graph {
 pub fn owner_graph(conn: &mut SqliteConnection, user: i32, host: i32) -> QueryResult<Graph> {
     // Most page loads need no repairs and must remain read-only. Do the legacy
     // repair check before starting the read snapshot to avoid read-to-write upgrades.
-    let missing=diesel::sql_query("SELECT s.id FROM drafts s JOIN draft_revision_records r ON r.draft_id=s.id WHERE s.submitted_by=? AND s.host_id=? AND NOT EXISTS(SELECT 1 FROM draft_graph_revisions i WHERE i.revision_id=r.revision_id) LIMIT 1")
+    let missing=diesel::sql_query("SELECT s.id FROM drafts s JOIN draft_revision_records r ON r.draft_id=s.id WHERE s.submitted_by=? AND s.host_id=? AND s.doc_type!='config' AND NOT EXISTS(SELECT 1 FROM draft_graph_revisions i WHERE i.revision_id=r.revision_id) LIMIT 1")
         .bind::<Integer,_>(user).bind::<Integer,_>(host).load::<RowId>(conn)?;
     if !missing.is_empty() {
         conn.immediate_transaction(|conn|repair_owner(conn,user,host))?;
@@ -335,7 +338,7 @@ pub fn owner_graph(conn: &mut SqliteConnection, user: i32, host: i32) -> QueryRe
     conn.transaction(|conn| {
         let mut nodes=diesel::sql_query("SELECT d.document_id AS id,s.title,s.doc_type AS node_type,r.revision_id FROM draft_documents d
             JOIN drafts s ON s.id=d.current_draft_id JOIN draft_revision_records r ON r.draft_id=s.id
-            WHERE s.submitted_by=? AND s.host_id=? AND s.status!='deleted' ORDER BY d.document_id")
+            WHERE s.submitted_by=? AND s.host_id=? AND s.status!='deleted' AND s.doc_type!='config' ORDER BY d.document_id")
             .bind::<Integer,_>(user).bind::<Integer,_>(host).load::<GraphNode>(conn)?;
         let edges=diesel::sql_query("SELECT e.id,e.from_entity AS 'from',e.to_entity AS 'to',e.relationship_type AS relation,g.source_revision_id
             FROM entity_relationships e JOIN draft_graph_relationships g ON g.relationship_id=e.id
@@ -686,6 +689,55 @@ mod tests {
         let g = owner_graph(&mut c, 7, 1).unwrap();
         assert_eq!(g.edges.len(), 1);
         assert_eq!(g.references.len(), 2);
+    }
+
+    #[test]
+    fn completed_act_records_duration_on_the_completion_revision() {
+        let (_file, pool) = database();
+        let domain = crate::domains::draft_domain::DraftDomain::new(pool.clone());
+        let mut payload: NewDraft = serde_json::from_value(json!({
+            "doc_type": "act", "title": "Watch birds", "body_md": "Try it twice",
+            "submitted_by": 7, "host_id": 1,
+            "meta": {"plan": {"done": false, "duration": "15"}}
+        })).unwrap();
+        let planned = domain.create_draft(&payload).unwrap();
+        let mut conn = pool.get().unwrap();
+        assert!(draft_work::list(&mut conn, planned.id, 7, 1).unwrap().is_empty());
+
+        payload.meta.as_mut().unwrap().0["plan"]["done"] = json!(true);
+        let completed = conn.immediate_transaction::<_, crate::errors::app_error::AppError, _>(|conn| {
+            let saved = draft_revisions::append(conn, planned.id, &payload, 7, "edit")?;
+            draft_work::record_act_completion(conn, Some(&planned), &saved)?;
+            Ok(saved)
+        }).unwrap();
+        let revision = draft_revisions::metadata(&mut conn, completed.id).unwrap();
+        payload.meta.as_mut().unwrap().0["plan"]["reflection"] = json!("I noticed two wrens.");
+        let reviewed = draft_revisions::append(&mut conn, completed.id, &payload, 7, "edit").unwrap();
+        draft_work::record_act_completion(&mut conn, Some(&completed), &reviewed).unwrap();
+        let entries = draft_work::list(&mut conn, reviewed.id, 7, 1).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].details.0["revision_id"], revision.revision_id);
+        assert_eq!(entries[0].details.0["details"]["duration_minutes"], 15);
+        assert_eq!(entries[0].quantity_value, 0.25);
+        assert!(draft_work::markdown(&mut conn, reviewed.id, 7, 1).unwrap()
+            .contains("For how long: 15 minutes"));
+        drop(conn);
+
+        let created_done = domain.create_draft(&payload).unwrap();
+        let mut conn = pool.get().unwrap();
+        assert_eq!(draft_work::list(&mut conn, created_done.id, 7, 1).unwrap().len(), 1);
+        drop(conn);
+
+        for invalid in ["", "0", "-5", "1.5", "15 minutes"] {
+            payload.meta.as_mut().unwrap().0["plan"]["duration"] = json!(invalid);
+            assert!(matches!(
+                domain.create_draft(&payload),
+                Err(crate::errors::app_error::AppError::BadRequest(_))
+            ));
+        }
+        let mut conn = pool.get().unwrap();
+        assert_eq!(rows(&mut conn, "draft_documents"), 2);
+        assert_eq!(rows(&mut conn, "flow_events"), 2);
     }
 
     #[test]

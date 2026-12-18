@@ -17,12 +17,59 @@ use crate::{
 use actix_web::{HttpRequest, HttpResponse, Scope, web};
 use diesel::{
     prelude::*,
-    sql_types::{Bool, Integer, Text},
+    sql_types::{BigInt, Bool, Integer, Text},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 const DEFAULT_PHOTO: &str = "/api/shares/default-photo.jpg";
+
+pub(crate) fn experiment_feedback_counts(
+    conn: &mut SqliteConnection,
+    host: i32,
+    owner: i32,
+) -> QueryResult<std::collections::BTreeMap<String, i64>> {
+    #[derive(QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = Text)]
+        document_id: String,
+        #[diesel(sql_type = BigInt)]
+        count: i64,
+    }
+    let counts = diesel::sql_query(
+        "WITH owned_experiments AS (
+            SELECT dd.document_id, d.host_id, d.submitted_by
+            FROM draft_documents dd JOIN drafts d ON d.id=dd.current_draft_id
+            WHERE d.host_id=? AND d.submitted_by=? AND d.doc_type='experiment' AND d.status!='deleted'
+        ), experiment_shares AS (
+            SELECT e.document_id, s.id AS share_id FROM owned_experiments e
+            JOIN member_shares s ON s.document_id=e.document_id AND s.host_id=e.host_id
+                AND s.owner_id=e.submitted_by AND s.document_type='experiment'
+            UNION
+            SELECT e.document_id, s.id AS share_id FROM owned_experiments e
+            JOIN entity_relationships r ON r.from_entity=e.document_id AND r.host_id=e.host_id
+                AND r.relationship_type='has_invitation'
+            JOIN member_shares s ON s.document_id=r.to_entity AND s.host_id=e.host_id
+                AND s.owner_id=e.submitted_by AND s.document_type='invitation'
+            WHERE EXISTS (
+                SELECT 1 FROM entity_relationships i
+                JOIN entities g ON g.id=i.to_entity AND g.host_id=i.host_id
+                WHERE i.from_entity=s.document_id AND i.host_id=e.host_id
+                    AND i.relationship_type='invites_into' AND g.entity_type='role_group'
+                    AND json_extract(g.details,'$.role')='feedback'
+                    AND json_extract(g.details,'$.experiment_id')=e.document_id
+            )
+        )
+        SELECT s.document_id, COUNT(*) AS count FROM experiment_shares s
+        JOIN member_share_responses r ON r.share_id=s.share_id AND r.kind='feedback'
+        GROUP BY s.document_id",
+    )
+    .bind::<Integer, _>(host)
+    .bind::<Integer, _>(owner)
+    .load::<Count>(conn)?;
+    Ok(counts.into_iter().map(|row| (row.document_id, row.count)).collect())
+}
+
 pub(crate) fn absolute(base: &str, path: &str) -> Result<String, AppError> {
     let base = reqwest::Url::parse(base)
         .map_err(|_| AppError::Internal("Site base URL is not configured".into()))?;

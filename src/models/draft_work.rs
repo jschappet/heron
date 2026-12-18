@@ -7,7 +7,7 @@ use crate::{
         flow_events::{FlowEvent, NewFlowEvent},
     },
     services::ledger_service::LedgerService,
-    types::JsonField,
+    types::{DocType, JsonField},
 };
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
@@ -24,6 +24,52 @@ pub struct RecordWork {
     pub activity: Option<String>,
     #[serde(default)]
     pub details: Value,
+}
+
+fn act_plan(draft: &Draft) -> Option<&Value> {
+    draft.meta.as_ref()?.0.get("plan")
+}
+
+pub fn record_act_completion(
+    conn: &mut SqliteConnection,
+    previous: Option<&Draft>,
+    saved: &Draft,
+) -> Result<(), AppError> {
+    if saved.doc_type != DocType::Act {
+        return Ok(());
+    }
+    let Some(plan) = act_plan(saved) else {
+        return Ok(());
+    };
+    let previous_plan = previous.and_then(act_plan);
+    let completed = plan["done"].as_bool() == Some(true)
+        && previous_plan.and_then(|plan| plan["done"].as_bool()) != Some(true);
+    let duration = &plan["duration"];
+    let minutes = duration.as_str()
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|minutes| *minutes > 0);
+    let blank = duration.is_null() || duration.as_str() == Some("");
+    let changed = previous_plan.is_none_or(|plan| &plan["duration"] != duration);
+    if minutes.is_none() && (completed || (changed && !blank)) {
+        return Err(AppError::BadRequest("Enter the act duration in whole minutes greater than zero".into()));
+    }
+    let Some(minutes) = minutes.filter(|_| completed) else {
+        return Ok(());
+    };
+    let revision = draft_revisions::metadata(conn, saved.id)?;
+    let revision_id = uuid::Uuid::parse_str(&revision.revision_id)
+        .map_err(|error| AppError::Internal(error.to_string()))?;
+    record(conn, saved.id, saved.submitted_by, saved.host_id, &RecordWork {
+        event_id: uuid::Uuid::new_v4(),
+        revision_id,
+        occurred_at: Utc::now(),
+        description: format!("Completed act: {}", saved.title),
+        hours: Some(minutes as f32 / 60.0),
+        activity: Some("act_completion".into()),
+        details: json!({"duration_minutes": minutes}),
+    })?;
+    Ok(())
 }
 
 fn owned(conn: &mut SqliteConnection, id: i32, user: i32, host: i32) -> Result<Draft, AppError> {
@@ -117,7 +163,14 @@ pub fn markdown(
             event.timestamp,
             event.notes.as_deref().unwrap_or("")
         ));
-        if event.quantity_unit == "hours" {
+        if event.details.0["activity"].as_str() == Some("act_completion") {
+            let details = &event.details.0["details"];
+            if let Some(minutes) = details["duration_minutes"].as_u64() {
+                body.push_str(&format!("For how long: {minutes} minutes\n\n"));
+            } else if let Some(duration) = details["duration"].as_str() {
+                body.push_str(&format!("For how long: {duration}\n\n"));
+            }
+        } else if event.quantity_unit == "hours" {
             body.push_str(&format!("Time: {} hours\n\n", event.quantity_value));
         }
     }

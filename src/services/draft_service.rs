@@ -32,6 +32,7 @@ impl DraftService {
             .filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)"))
             .filter(drafts::host_id.eq(host_id))
             .filter(drafts::status.ne("deleted"))
+            .filter(drafts::doc_type.ne("config"))
             .filter(drafts::submitted_by.eq(member_id))
             .select(DraftListItem::as_select())
             .load(conn)
@@ -47,7 +48,7 @@ impl DraftService {
         // concurrent insert must never become this request's response.
         let mut new = new.clone();
         new.store_tags(None);
-        conn.immediate_transaction(|conn| {
+        conn.transaction(|conn| {
             diesel::insert_into(drafts::table)
                 .values(&new)
                 .execute(conn)?;

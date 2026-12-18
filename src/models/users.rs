@@ -433,10 +433,12 @@ pub fn register_user(
     host_base_url: &str,
     host_display_name: &str,
     settings: &Settings,
+    prepare_user: impl FnOnce(&mut SqliteConnection, i32) -> Result<(), AppError>,
 ) -> Result<User, AppError> {
     conn.transaction(|conn| {
         // 1. Create user
         let user = create_user(conn, username, Some(email))?;
+        prepare_user(conn, user.id)?;
 
         // 2. Create verification token
         let token = create_user_token(conn, user.id, TokenPurpose::VerifyAccount, 60)?;

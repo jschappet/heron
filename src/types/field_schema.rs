@@ -95,8 +95,9 @@ pub fn with_workspace_defaults(mut schema: FrontendSchema) -> FrontendSchema {
         .expect("Bundled content schema must be valid");
     for kind in [DocType::Idea, DocType::Experiment, DocType::Interest, DocType::BrainDump,
         DocType::Invitation, DocType::Participation, DocType::MeetingPlan,
-        DocType::ExperimentStart, DocType::Exploration, DocType::Action,
-        DocType::Reflection, DocType::Story, DocType::Submission] {
+        DocType::ExperimentStart, DocType::EnterWorkspace, DocType::EnterTaskNote, DocType::Exploration, DocType::Action,
+        DocType::Reflection, DocType::Story, DocType::Submission,
+        DocType::Spark, DocType::Focus, DocType::Brainstorm, DocType::Act] {
         if let Some(default) = bundled.types.get(&kind) {
             schema.types.entry(kind).or_insert_with(|| default.clone());
         }
@@ -114,6 +115,9 @@ mod tests {
         let defaults = with_workspace_defaults(FrontendSchema::default());
         assert!(defaults.types.contains_key(&DocType::BrainDump));
         assert!(defaults.types.contains_key(&DocType::Experiment));
+        for kind in [DocType::Spark, DocType::Focus, DocType::Brainstorm, DocType::Act] {
+            assert!(defaults.types.contains_key(&kind));
+        }
         let mut configured = defaults.clone();
         configured.types.get_mut(&DocType::Interest).unwrap().label = "Custom interest".into();
         assert_eq!(with_workspace_defaults(configured).types[&DocType::Interest].label, "Custom interest");

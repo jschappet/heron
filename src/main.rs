@@ -60,6 +60,29 @@ use std::time::Instant;
 mod validator;
 
 
+fn check_smtp_login(smtp: &crate::settings::SmtpConfig) -> std::io::Result<()> {
+    use lettre::{SmtpTransport, transport::smtp::authentication::Credentials};
+
+    if smtp.server.trim().is_empty() || smtp.port == 0
+        || smtp.username.trim().is_empty() || smtp.password.is_empty()
+    {
+        return Err(std::io::Error::other("SMTP connection settings are incomplete"));
+    }
+    let transport = SmtpTransport::relay(&smtp.server)
+        .map_err(|_| std::io::Error::other("Invalid SMTP relay configuration"))?
+        .port(smtp.port)
+        .timeout(Some(std::time::Duration::from_secs(5)))
+        .credentials(Credentials::new(smtp.username.clone(), smtp.password.clone()))
+        .build();
+    match transport.test_connection() {
+        Ok(true) => {
+            println!("SMTP authentication and NOOP succeeded. No mail was sent.");
+            Ok(())
+        }
+        _ => Err(std::io::Error::other("SMTP connection, authentication, or NOOP failed")),
+    }
+}
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
 
@@ -69,6 +92,11 @@ async fn main() -> std::io::Result<()> {
 
     let settings = Settings::new()
         .expect("Config failed to load");
+
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-smtp")) {
+        return check_smtp_login(&settings.smtp);
+    }
+
 
 // 2️⃣ Print route registry after scopes are built
 // {
@@ -197,6 +225,7 @@ async fn main() -> std::io::Result<()> {
         // Conditionally include static files in development
 
         if cfg!(debug_assertions) {
+            app = app.service(dev_sites::shared_assets(std::path::Path::new("./webroot")));
             for site in &dev_sites {
                 app = app.service(dev_sites::static_files(
                     site.root.clone(), Some(site.hostname.clone()),

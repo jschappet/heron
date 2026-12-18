@@ -1,5 +1,6 @@
 use crate::db::DbPool;
 use crate::errors::app_error::AppError;
+use crate::models::draft_work;
 use crate::models::drafts::{Draft, NewDraft};
 use crate::services::draft_service::DraftService;
 use crate::services::member_content_service::MemberContent;
@@ -39,16 +40,18 @@ impl DraftDomain {
     ) -> Result<Draft, AppError> {
         let mut conn = self.conn()?;
 
-        let draft = DraftService::create_draft_with_id(&mut conn, &new, document_id).map_err(
-            |e| match e {
-                diesel::result::Error::DatabaseError(
-                    diesel::result::DatabaseErrorKind::UniqueViolation,
-                    _,
-                ) => AppError::Conflict("Document identity already exists".into()),
-                other => AppError::from(other),
-            },
-        )?;
-
-        Ok(draft)
+        conn.immediate_transaction(|conn| {
+            let draft = DraftService::create_draft_with_id(conn, new, document_id).map_err(
+                |error| match error {
+                    diesel::result::Error::DatabaseError(
+                        diesel::result::DatabaseErrorKind::UniqueViolation,
+                        _,
+                    ) => AppError::Conflict("Document identity already exists".into()),
+                    other => AppError::from(other),
+                },
+            )?;
+            draft_work::record_act_completion(conn, None, &draft)?;
+            Ok(draft)
+        })
     }
 }

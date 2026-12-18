@@ -165,7 +165,7 @@ impl NewDraft {
 // READ all
 pub fn _get_drafts(conn: &mut SqliteConnection) -> QueryResult<Vec<Draft>> {
     //drafts::table.load(conn)
-    drafts::table.filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)")).filter(drafts::status.ne("deleted")).select(Draft::as_select()).load(conn)
+    drafts::table.filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)")).filter(drafts::status.ne("deleted")).filter(drafts::doc_type.ne("config")).select(Draft::as_select()).load(conn)
 }
 
 
@@ -177,7 +177,7 @@ pub fn get_drafts_for_user(
     drafts::table
         .filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)"))
         .filter(drafts::host_id.eq(in_host_id))
-        .filter(drafts::status.ne("deleted"))
+        .filter(drafts::status.ne("deleted")).filter(drafts::doc_type.ne("config"))
         .filter(drafts::submitted_by.eq(other_user_id))
         .load(conn)
 }
@@ -217,7 +217,7 @@ pub fn get_drafts_filtered(
     conn: &mut SqliteConnection,
     filter: DraftFilter,
 ) -> QueryResult<Vec<Draft>> {
-    let mut q = drafts::table.filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)")).filter(drafts::status.ne("deleted")).into_boxed();
+    let mut q = drafts::table.filter(diesel::dsl::sql::<diesel::sql_types::Bool>("drafts.id IN (SELECT current_draft_id FROM draft_documents)")).filter(drafts::status.ne("deleted")).filter(drafts::doc_type.ne("config")).into_boxed();
 
     q = q.filter(drafts::host_id.eq(filter.host_id));
 
@@ -308,7 +308,7 @@ pub fn delete_drafts_by(conn: &mut SqliteConnection, ids: &[i32], host_id: i32, 
  let mut count = 0;
  for id in ids {
   let draft = match get_draft(conn,*id).optional()? {Some(d) => d, None => continue};
-  if draft.host_id != host_id || draft.status == "deleted" {continue;}
+  if draft.host_id != host_id || draft.status == "deleted" || draft.doc_type == DocType::Config {continue;}
   super::draft_revisions::change(conn,*id,actor,"delete",|p|p.status=Some("deleted".into()))?;
   count += 1;
  }
@@ -330,9 +330,21 @@ pub fn request_changes(conn: &mut SqliteConnection, id: i32, actor: i32, notes: 
  p.review_notes=Some(notes.into()); p.reviewed_at=Some(chrono::Utc::now().naive_utc());
  })
 }
+pub(crate) fn draft_has_story_location_request(draft: &Draft) -> bool {
+ draft.doc_type == DocType::Experiment && draft.meta.as_ref().is_some_and(|meta| {
+  meta.0["experiment_id"].as_str().is_some_and(|id| id.starts_with("raft-story-enter-"))
+   && meta.0.get("private_story_location").is_some()
+ })
+}
 pub fn approve_draft(conn: &mut SqliteConnection, id: i32, actor: i32) -> QueryResult<Draft> {
- super::draft_revisions::change(conn,id,Some(actor),"approve",|p| {
- p.status=Some("approved".into()); p.reviewed_by=Some(actor); p.reviewed_at=Some(chrono::Utc::now().naive_utc());
+ conn.transaction(|conn| {
+  let draft = get_draft(conn, id)?;
+  if draft_has_story_location_request(&draft) {
+   return Err(diesel::result::Error::RollbackTransaction);
+  }
+  super::draft_revisions::change(conn,id,Some(actor),"approve",|p| {
+   p.status=Some("approved".into()); p.reviewed_by=Some(actor); p.reviewed_at=Some(chrono::Utc::now().naive_utc());
+  })
  })
 }
 pub fn approve_drafts(conn: &mut SqliteConnection, ids: &[i32], actor: i32) -> QueryResult<usize> {

@@ -629,6 +629,13 @@
       "has_markdown": true,
       "fields": [
         {
+          "label": "Workflow version",
+          "key": "workflow_version",
+          "type": "number",
+          "storage": "meta",
+          "display": false
+        },
+        {
           "label": "Title",
           "key": "title",
           "type": "text",
@@ -832,6 +839,30 @@
         }
       ]
     },
+    "enter_task_note": {
+      "label": "Private Enter task note",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "enter_workspace": {
+      "label": "Enter workspace",
+      "has_markdown": false,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
     "interest": {
       "label": "Interest",
       "has_markdown": true,
@@ -846,6 +877,54 @@
     },
     "brain_dump": {
       "label": "Private brain dump",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "spark": {
+      "label": "Spark",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "focus": {
+      "label": "Focus",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "brainstorm": {
+      "label": "Brainstorm",
+      "has_markdown": true,
+      "fields": [
+        {
+          "label": "Title",
+          "key": "title",
+          "type": "text",
+          "required": true
+        }
+      ]
+    },
+    "act": {
+      "label": "Act",
       "has_markdown": true,
       "fields": [
         {

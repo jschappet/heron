@@ -211,6 +211,8 @@ pub fn devices(conn: &mut SqliteConnection, host_id: i32) -> QueryResult<Vec<Dev
 #[derive(QueryableByName)]
 pub struct MetricRecord {
     #[diesel(sql_type = BigInt)]
+    pub observed_at_unix: i64,
+    #[diesel(sql_type = BigInt)]
     pub id: i64,
     #[diesel(sql_type = BigInt)]
     pub received_at_unix: i64,
@@ -226,12 +228,36 @@ pub fn metrics(
     limit: i64,
 ) -> QueryResult<Vec<MetricRecord>> {
     diesel::sql_query(
-        "SELECT id, received_at_unix, reading_json FROM iot_metrics
+        "SELECT id, observed_at_unix, received_at_unix, reading_json FROM iot_metrics
         WHERE host_id = ? AND device_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
     )
     .bind::<Integer, _>(host_id)
     .bind::<Text, _>(device_id)
     .bind::<BigInt, _>(before_id)
+    .bind::<BigInt, _>(limit)
+    .load(conn)
+}
+
+pub fn metrics_in_window(
+    conn: &mut SqliteConnection,
+    host_id: i32,
+    device_id: &str,
+    window: std::ops::RangeInclusive<i64>,
+    before: (i64, i64),
+    limit: i64,
+) -> QueryResult<Vec<MetricRecord>> {
+    diesel::sql_query(
+        "SELECT id, observed_at_unix, received_at_unix, reading_json FROM iot_metrics
+        WHERE host_id = ? AND device_id = ? AND observed_at_unix BETWEEN ? AND ?
+          AND (observed_at_unix, id) < (?, ?)
+        ORDER BY observed_at_unix DESC, id DESC LIMIT ?",
+    )
+    .bind::<Integer, _>(host_id)
+    .bind::<Text, _>(device_id)
+    .bind::<BigInt, _>(*window.start())
+    .bind::<BigInt, _>(*window.end())
+    .bind::<BigInt, _>(before.0)
+    .bind::<BigInt, _>(before.1)
     .bind::<BigInt, _>(limit)
     .load(conn)
 }

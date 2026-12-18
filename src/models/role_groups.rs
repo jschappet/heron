@@ -155,3 +155,41 @@ pub fn memberships(
     Ok(diesel::sql_query("SELECT DISTINCT g.id FROM entities g JOIN entity_relationships m ON m.to_entity=g.id AND m.relationship_type='member_of' JOIN entities person ON person.id=m.from_entity AND person.host_id=g.host_id JOIN entity_users eu ON eu.entity_id=person.id AND eu.status='active' WHERE g.entity_type='role_group' AND g.host_id=? AND m.host_id=g.host_id AND json_extract(g.details,'$.experiment_id')=? AND eu.user_id=? AND EXISTS(SELECT 1 FROM memberships ms WHERE ms.user_id=eu.user_id AND ms.host_id=g.host_id AND ms.active=1)")
  .bind::<Integer,_>(host).bind::<Text,_>(experiment).bind::<Integer,_>(user).load::<Id>(c)?.into_iter().map(|i|i.id).collect())
 }
+
+#[derive(QueryableByName, Serialize)]
+pub struct CollaboratingExperiment {
+    #[diesel(sql_type=Text)]
+    pub document_id: String,
+    #[diesel(sql_type=Text)]
+    pub title: String,
+}
+
+pub fn collaborating_experiments(
+    conn: &mut SqliteConnection,
+    host: i32,
+    user: i32,
+    experiment: Option<&str>,
+) -> Result<Vec<CollaboratingExperiment>, AppError> {
+    use diesel::sql_types::Nullable;
+
+    Ok(diesel::sql_query(
+        "SELECT DISTINCT d.document_id, root.title
+         FROM entities g
+         JOIN entity_relationships m ON m.to_entity=g.id AND m.relationship_type='member_of' AND m.host_id=g.host_id
+         JOIN entities person ON person.id=m.from_entity AND person.host_id=g.host_id
+         JOIN entity_users eu ON eu.entity_id=person.id AND eu.status='active'
+         JOIN draft_documents d ON d.document_id=json_extract(g.details,'$.experiment_id')
+         JOIN drafts root ON root.id=d.current_draft_id AND root.host_id=g.host_id
+         WHERE g.host_id=? AND g.entity_type='role_group'
+           AND json_extract(g.details,'$.role')='collaboration'
+           AND eu.user_id=? AND root.submitted_by<>eu.user_id
+           AND root.doc_type='experiment' AND root.status<>'deleted'
+           AND d.document_id=COALESCE(?,d.document_id)
+           AND EXISTS (SELECT 1 FROM memberships ms WHERE ms.user_id=eu.user_id AND ms.host_id=g.host_id AND ms.active=1)
+         ORDER BY root.title COLLATE NOCASE, d.document_id",
+    )
+    .bind::<Integer, _>(host)
+    .bind::<Integer, _>(user)
+    .bind::<Nullable<Text>, _>(experiment)
+    .load(conn)?)
+}

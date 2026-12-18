@@ -3,6 +3,8 @@ function contentWorkspace(personal = false) {
   let journeyTimeline = null;
   return {
     personal, signedIn: false, drafts: [], types: [], error: '', loading: true, busy: false,
+    storyReview: null, reviewBusy: false, reviewError: '', locationMatches: [], addressMatches: [], selectedAddress: null,
+    publicLabel: '', publicLatitude: '', publicLongitude: '',
     chartReady: false, chartError: '', phasePreview: null, filtersOpen: false, view: 'list', page: 1, pageSize: 20, selected: [],
     filters: {search: '', tag: '', docType: '', status: '', author: '', dateFrom: '', dateTo: '', sort: personal ? 'drafts' : 'recent'},
     get stateKey() { return this.personal ? 'my-content-state' : 'admin-content-state'; },
@@ -125,7 +127,90 @@ function contentWorkspace(personal = false) {
       if (id) params.set('id', id);
       return `${base}?${params}`;
     },
+    openStoryReview(draft) {
+      this.storyReview = draft;
+      this.reviewError = '';
+      this.locationMatches = [];
+      this.addressMatches = [];
+      this.selectedAddress = null;
+      this.publicLabel = '';
+      this.publicLatitude = '';
+      this.publicLongitude = '';
+      this.$refs.storyReviewDialog.showModal();
+    },
+    get storyLocationRequest() { return this.storyReview?.meta?.private_story_location; },
+    get requestedLocationLabel() {
+      const request = this.storyLocationRequest;
+      if (!request) return '';
+      const street = request.kind === 'intersection' ? request.street + ' & ' + request.crossStreet : request.address;
+      return [street, request.city, request.state].join(', ');
+    },
+    get publicAreaLabel() {
+      const request = this.storyLocationRequest;
+      return request ? [request.city, request.state].filter(Boolean).join(', ') : '';
+    },
+    get validReviewPoint() {
+      const latitude = Number(this.publicLatitude), longitude = Number(this.publicLongitude);
+      return (this.storyLocationRequest?.precision === 'area' || this.publicLabel.trim()) && this.publicLatitude !== '' && this.publicLatitude != null &&
+        this.publicLongitude !== '' && this.publicLongitude != null &&
+        Number.isFinite(latitude) && Math.abs(latitude) <= 90 &&
+        Number.isFinite(longitude) && Math.abs(longitude) <= 180;
+    },
+    get publicMapUrl() {
+      if (!this.validReviewPoint) return '';
+      const lat = Number(this.publicLatitude), lon = Number(this.publicLongitude);
+      return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=17/${lat}/${lon}`;
+    },
+    chooseReviewLocation(point) {
+      this.publicLabel = point.label;
+      this.publicLatitude = point.latitude;
+      this.publicLongitude = point.longitude;
+      this.locationMatches = [];
+    },
+    async resolveReviewLocation(addressPoint) {
+      if (this.reviewBusy || !this.storyLocationRequest) return;
+      this.reviewBusy = true;
+      this.reviewError = '';
+      this.locationMatches = [];
+      this.addressMatches = [];
+      this.selectedAddress = addressPoint ?? null;
+      if (addressPoint && this.storyLocationRequest.precision !== 'nearby') {
+        this.chooseReviewLocation(addressPoint);
+        this.reviewBusy = false;
+        return;
+      }
+      this.publicLabel = '';
+      this.publicLatitude = '';
+      this.publicLongitude = '';
+      try {
+        const resolver = await import('/assets/js/story-review-location.mjs');
+        try {
+          this.locationMatches = addressPoint
+            ? await resolver.resolveNearbyStoryCrossings(addressPoint)
+            : await resolver.resolveStoryReviewLocation(this.storyLocationRequest);
+        } catch (error) {
+          if (error instanceof resolver.CountyAddressSelection) this.addressMatches = error.matches;
+          throw error;
+        }
+        if (this.locationMatches.length === 1) this.chooseReviewLocation(this.locationMatches[0]);
+      } catch (error) { this.reviewError = error.message; }
+      finally { this.reviewBusy = false; }
+    },
+    async approveStoryLocation() {
+      if (this.reviewBusy || !this.storyReview || !this.validReviewPoint) return;
+      this.reviewBusy = true;
+      this.reviewError = '';
+      try {
+        await Alpine.store('api').call('content_approve', {id: this.storyReview.id}, {story_location: {
+          label: this.storyLocationRequest.precision === 'area' ? this.publicAreaLabel : this.publicLabel.trim(), latitude: Number(this.publicLatitude), longitude: Number(this.publicLongitude)
+        }});
+        this.$refs.storyReviewDialog.close();
+        await this.load();
+      } catch (error) { this.reviewError = error.message; }
+      finally { this.reviewBusy = false; }
+    },
     async approve(draft) {
+      if (draft.meta?.private_story_location) { this.openStoryReview(draft); return; }
       if (this.busy || !confirm(`Approve “${draft.title}” for the next site build?`)) return;
       this.busy = true;
       try { await Alpine.store('api').call('content_approve', {id: draft.id}, {}); await this.load(); }

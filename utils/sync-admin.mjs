@@ -61,5 +61,12 @@ for (const site of sites) {
     }
   }
 }
+const memberResolver = resolve(root, '../my.regenerateskagit.org/src/lib/story-review-location.mjs');
+const resolverSource = common.get('src/assets/js/story-review-location.mjs');
+if (check) {
+  if (await readFile(memberResolver, 'utf8').catch(() => null) !== resolverSource) failures.push(memberResolver);
+} else {
+  await writeFile(memberResolver, resolverSource);
+}
 if (failures.length) { console.error('Shared admin files differ. Run node utils/sync-admin.mjs from Heron:\n' + failures.join('\n')); process.exitCode = 1; }
 else console.log(check ? 'Both sites match the shared admin source.' : 'Shared admin synchronized to both sites.');

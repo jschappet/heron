@@ -259,6 +259,9 @@ pub async fn decide(
 pub struct MetricsQuery {
     limit: Option<u16>,
     before_id: Option<i64>,
+    since: Option<i64>,
+    until: Option<i64>,
+    before_observed_at: Option<i64>,
 }
 
 pub async fn get_metrics(
@@ -281,39 +284,65 @@ pub async fn get_metrics(
             json!({"error": "Expected valid device ID, limit 1–500 and positive before_id"}),
         );
     }
+    let window = match (query.since, query.until, query.before_observed_at, query.before_id) {
+        (None, None, None, _) => None,
+        (Some(since), Some(until), None, None) if since <= until && until < i64::MAX => {
+            Some((since..=until, (until + 1, 0)))
+        }
+        (Some(since), Some(until), Some(observed_at), Some(id))
+            if (since..=until).contains(&observed_at) =>
+        {
+            Some((since..=observed_at, (observed_at, id)))
+        }
+        _ => return HttpResponse::BadRequest().json(json!({
+            "error": "Provide since and until as inclusive Unix seconds, and pair before_observed_at with before_id for a window cursor."
+        })),
+    };
+    let bounded = window.is_some();
     let host_id = host.id;
     let device_id = device_id.into_inner();
     let lookup_id = device_id.clone();
     let pool = data.db_pool.clone();
-    let result = web::block(move || -> Result<Vec<Value>, String> {
+    let result = web::block(move || -> Result<_, String> {
         let mut conn = pool.get().map_err(|e| e.to_string())?;
-        iot_metrics::metrics(
-            &mut conn,
-            host_id,
-            &lookup_id,
-            before_id,
-            i64::from(limit) + 1,
-        )
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|row| {
-            let reading: Value =
-                serde_json::from_str(&row.reading_json).map_err(|e| e.to_string())?;
-            Ok(json!({"id": row.id, "received_at_unix": row.received_at_unix, "reading": reading}))
-        })
-        .collect()
+        let fetch_limit = i64::from(limit) + 1;
+        let mut records = match window {
+            Some((bounds, before)) => {
+                iot_metrics::metrics_in_window(&mut conn, host_id, &lookup_id, bounds, before, fetch_limit)
+            }
+            None => iot_metrics::metrics(&mut conn, host_id, &lookup_id, before_id, fetch_limit),
+        }
+        .map_err(|e| e.to_string())?;
+
+        let has_more = records.len() > usize::from(limit);
+        records.truncate(usize::from(limit));
+        let next = records
+            .last()
+            .filter(|_| has_more)
+            .map(|row| (row.observed_at_unix, row.id));
+        let metrics = records
+            .into_iter()
+            .map(|row| {
+                let reading: Value =
+                    serde_json::from_str(&row.reading_json).map_err(|e| e.to_string())?;
+                Ok(json!({"id": row.id, "received_at_unix": row.received_at_unix, "reading": reading}))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((metrics, next))
     })
     .await;
     match result {
-        Ok(Ok(mut metrics)) => {
-            let has_more = metrics.len() > usize::from(limit);
-            metrics.truncate(usize::from(limit));
-            let next_before_id = if has_more {
-                metrics.last().map(|row| row["id"].clone())
-            } else {
-                None
-            };
-            HttpResponse::Ok().json(json!({"device_id": device_id, "metrics": metrics, "next_before_id": next_before_id}))
+        Ok(Ok((metrics, next))) => {
+            let mut response = json!({
+                "device_id": device_id,
+                "metrics": metrics,
+                "next_before_id": next.map(|(_, id)| id),
+            });
+            if bounded {
+                response["next_before_observed_at"] =
+                    json!(next.map(|(observed_at, _)| observed_at));
+            }
+            HttpResponse::Ok().json(response)
         }
         error => {
             log::error!("IoT metric lookup failed: {:?}", error);
@@ -553,6 +582,62 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        // Use out-of-order arrivals, equal timestamps, and rows outside the window.
+        {
+            let mut conn = data.db_pool.get().unwrap();
+            for (report, observed_at) in [
+                ("upper", 30),
+                ("tie-a", 20),
+                ("lower", 10),
+                ("tie-b", 20),
+                ("future", 31),
+            ] {
+                let mut reading: Reading =
+                    serde_json::from_value(payload["reading"].clone()).unwrap();
+                reading.report_id = report.to_owned();
+                reading.observed_at_unix = observed_at;
+                iot_metrics::save(&mut conn, 1, "a", &reading, 60).unwrap();
+                iot_metrics::save(&mut conn, 1, "other", &reading, 60).unwrap();
+                iot_metrics::save(&mut conn, 2, "a", &reading, 60).unwrap();
+            }
+        }
+        let mut cursor = String::new();
+        for reports in [["upper", "tie-b"], ["tie-a", "lower"]] {
+            let request = test::TestRequest::get()
+                .uri(&format!(
+                    "/iot/devices/a/metrics?since=10&until=30&limit=2{cursor}"
+                ))
+                .cookie(cookies[2].clone())
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let page: Value = test::read_body_json(response).await;
+            let rows = page["metrics"].as_array().unwrap();
+            assert_eq!(rows.len(), reports.len());
+            for (row, report) in rows.iter().zip(reports) {
+                assert_eq!(row["reading"]["report_id"], report);
+            }
+            if cursor.is_empty() {
+                assert_eq!(page["next_before_observed_at"], 20);
+                assert_eq!(page["next_before_id"], rows[1]["id"]);
+                cursor = format!(
+                    "&before_observed_at={}&before_id={}",
+                    page["next_before_observed_at"], page["next_before_id"]
+                );
+            } else {
+                assert!(page["next_before_id"].is_null());
+                assert!(page["next_before_observed_at"].is_null());
+            }
+        }
+        let response = test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri("/iot/devices/a/metrics?since=10&until=30&before_id=5")
+                .cookie(cookies[2].clone())
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let mut oversized = payload.clone();
         oversized["reading"]["data"] = json!({"text":"x".repeat(17*1024)});
         let r = test::call_service(

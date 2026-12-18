@@ -71,6 +71,12 @@ internal document targets and external URL targets. Unknown metadata is retained
 in full snapshots. The legacy experiment journey's public metadata allowlist also
 permits `links`. Clients must send complete metadata on content saves.
 
+The five-tab workflow uses `spark`, `focus`, `brainstorm`, `act`, and `story`.
+Clients creating an experiment in this workflow set `meta.workflow_version` to
+the JSON number `2` on the parent `experiment` draft and retain it on saves.
+An absent marker identifies the original workflow. Existing drafts retain their
+document types and require no data migration.
+
 ## Migration and release
 
 `2026-11-05-000001_draft_revisions` creates revision 1 for each existing row,
