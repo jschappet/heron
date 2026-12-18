@@ -1,5 +1,8 @@
 config/application.toml
-local_database.db*
+local_database.db
+local_database.db-shm
+local_database.db-wal
+
 rv_api
 src/build_info.rs
 target/
