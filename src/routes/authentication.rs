@@ -1,6 +1,6 @@
 use actix_session::Session;
 use diesel::Connection;
-use super::meshcore_invites;
+use super::{meshcore_invites, onboarding};
 use actix_web::{HttpRequest, HttpResponse, Scope, web};
 use serde_json::json;
 
@@ -20,7 +20,8 @@ use crate::types::method::Method;
 struct RegisterData {
     username: String,
     email: String,
-    //password: String,
+    password: Option<String>,
+    onboarding: Option<onboarding::Choice>,
 }
 
 use actix_web::web::Either;
@@ -52,6 +53,15 @@ async fn register_new_user(
     } else {
         None
     };
+    let member = if incoming_host.host_name == onboarding::SITE {
+        let password = form.password.as_deref().unwrap_or_default();
+        if password.chars().count() < 12 || password.len() > 72 || form.username.trim().is_empty()
+            || form.username.len() > 100 || form.email.parse::<lettre::Address>().is_err() {
+            return Err(AppError::BadRequest("Enter a username, valid email and a password with at least 12 characters and at most 72 bytes.".into()));
+        }
+        let choice = form.onboarding.as_ref().ok_or_else(|| AppError::BadRequest("Choose a Work Set.".into()))?;
+        Some((onboarding::resolve(&mut conn, incoming_host.id, choice)?, password))
+    } else { None };
     let result = users::register_user(
         &mut conn,
         &form.username.to_ascii_lowercase(),
@@ -60,6 +70,10 @@ async fn register_new_user(
         site_name, 
         &data.settings,
         |conn, user_id| {
+            if let Some((source, password)) = &member {
+                users::set_password(conn, user_id, password)?;
+                onboarding::reserve(conn, incoming_host.id, user_id, source)?;
+            }
             if let Some(id) = &invite {
                 meshcore_invites::reserve(conn, incoming_host.id, id, user_id)?;
             }
@@ -75,6 +89,7 @@ async fn register_new_user(
 }
 
 async fn verify_account(
+    host: crate::middleware::host::HostContext,
     data: web::Data<AppState>,
     token: web::Path<String>,
 ) -> Result<HttpResponse, AppError> {
@@ -94,14 +109,25 @@ async fn verify_account(
 
     match verification {
         Ok(linked) => {
-            let location = if linked { "/login/?verified=1&meshcore=1" } else { "/login/?verified=1" };
+            let location = if host.0.host_name == onboarding::SITE {
+                "/join/?verified=1"
+            } else if linked {
+                "/login/?verified=1&meshcore=1"
+            } else {
+                "/login/?verified=1"
+            };
             Ok(HttpResponse::Found().append_header(("Location", location)).finish())
         }
         Err(e) => {
             log::warn!("Failed to verify account: {}", e);
 
+            let location = if host.0.host_name == onboarding::SITE {
+                "/join/?error=invalid_or_expired_token"
+            } else {
+                "/login/?error=invalid_or_expired_token"
+            };
             Ok(HttpResponse::Found()
-                .append_header(("Location", "/login/?error=invalid_or_expired_token"))
+                .append_header(("Location", location))
                 .finish())
         }
     }
@@ -152,13 +178,15 @@ async fn login(
                 return Err(AppError::Auth(AuthError::Forbidden("Inactive user")));
             }
             crate::models::memberships::ensure_initial_membership(&mut conn, user.id, host.0.id)?;
+            let onboarded = host.0.host_name == onboarding::SITE
+                && onboarding::finish(&mut conn, host.0.id, user.id)?;
             // store user id in session
             log::info!("User {} logged in {}", user.username, user.id);
             session
                 .insert("user_id", user.id)
                 .expect("Failed to insert session");
             Ok(HttpResponse::Ok().json(json!({
-                "message": format!("Welcome, {}!", user.username)
+                "message": format!("Welcome, {}!", user.username), "onboarded": onboarded
             })))
             //Ok(HttpResponse::Ok().body(format!("Welcome, {}!", user.username)))
         }
@@ -184,6 +212,7 @@ async fn logout(session: Session) -> Result<HttpResponse, AppError> {
 
 pub fn scope(path: &RoutePath) -> Scope {
     web::scope("")
+        .configure(|cfg| onboarding::configure(cfg, path))
         .configure(|cfg| super::member_password_reset::configure(cfg, path))
         .service(register(
             "register_new_user",

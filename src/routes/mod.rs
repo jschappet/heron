@@ -1,3 +1,4 @@
+mod onboarding;
 pub mod meshcore;
 mod meshcore_invites;
 pub mod member_feed;
