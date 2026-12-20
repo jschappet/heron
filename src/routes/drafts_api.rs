@@ -541,6 +541,9 @@ fn validate_submission(draft: &Draft) -> Result<(), AppError> {
     }
     if draft.doc_type == DocType::Experiment && is_journey(&draft.meta) {
         let meta = &draft.meta.as_ref().unwrap().0;
+        if draft.title.trim().is_empty() {
+            return Err(AppError::BadRequest("A story title is required before submission".into()));
+        }
         let enter_story = is_enter_map_story(meta.get("experiment_id"));
         let location_request = if enter_story { meta.get("private_story_location") } else { None };
         let required: &[&str] = if location_request.is_some() {
@@ -1852,6 +1855,9 @@ mod journey_tests {
         prepare_journey(&mut new, None).unwrap();
         let mut draft = DraftService::create_draft(&mut conn, &new).unwrap();
         assert!(validate_submission(&draft).is_ok());
+        let title = std::mem::replace(&mut draft.title, "   ".into());
+        assert!(validate_submission(&draft).is_err());
+        draft.title = title;
         assert_eq!(draft.meta.as_ref().unwrap().0["story_markdown"], markdown);
         assert!(generate_frontmatter(&draft).contains("story_markdown:"));
         draft.meta.as_mut().unwrap().0["story_markdown"] = json!(" ");
