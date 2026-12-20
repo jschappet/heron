@@ -9,6 +9,7 @@ use crate::{
 };
 use actix_web::{HttpResponse, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use diesel::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -129,6 +130,18 @@ fn github_request(
         .json(&json!({"title":title,"body":body}))
 }
 
+fn confirmation(auth: &AuthContext, username: &str, issue: Created, page: &str) -> HttpResponse {
+    log::info!(
+        "Report logged: user_id={} username={:?} repository={} issue=#{} page={}",
+        auth.user_id,
+        username,
+        REPOSITORY,
+        issue.number,
+        page
+    );
+    HttpResponse::Created().json(json!({"submitted": true}))
+}
+
 async fn submit(
     auth: AuthContext,
     host: HostContext,
@@ -157,6 +170,15 @@ async fn submit(
         }
         limits.insert(key, Instant::now());
     }
+    // Resolve the session identity before posting. Release the connection before network I/O.
+    let username = {
+        use crate::schema::users;
+        let mut conn = data.db_conn()?;
+        users::table
+            .find(auth.user_id)
+            .select(users::username)
+            .first::<String>(&mut conn)?
+    };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
@@ -195,8 +217,7 @@ async fn submit(
     if let Ok(response) = response {
         if response.status() == reqwest::StatusCode::CREATED {
             if let Ok(issue) = response.json::<Created>().await {
-                return Ok(HttpResponse::Created().json(json!({"number":issue.number,
-                    "url":format!("https://github.com/{REPOSITORY}/issues/{}",issue.number)})));
+                return Ok(confirmation(&auth, &username, issue, &report.page));
             }
         } else {
             log::warn!("GitHub issue creation returned {}", response.status());
@@ -206,7 +227,7 @@ async fn submit(
         let _ = tokio::fs::remove_file(file).await;
     }
     Ok(HttpResponse::BadGateway()
-        .json(json!({"message":"Could not confirm issue creation. Check GitHub before retrying."})))
+        .json(json!({"message":"Could not confirm submission. Please contact support by email."})))
 }
 
 pub fn configure(cfg: &mut web::ServiceConfig, path: &RoutePath) {
@@ -238,6 +259,28 @@ mod tests {
             screenshot: None,
             public_consent: true,
         }
+    }
+
+    #[actix_web::test]
+    async fn confirmation_keeps_issue_and_reporter_in_server_logs_only() {
+        let _ = env_logger::Builder::new()
+            .filter_module("heron::routes::problem_reports", log::LevelFilter::Info)
+            .is_test(true)
+            .try_init();
+        let auth = AuthContext {
+            user_id: 42,
+            memberships: vec![],
+        };
+        let response = confirmation(&auth, "sample-reporter", Created { number: 123 }, "/todos/");
+        assert_eq!(response.status(), 201);
+        assert!(!response.headers().contains_key("location"));
+        let body = actix_web::body::to_bytes(response.into_body())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"submitted":true})
+        );
     }
 
     #[actix_web::test]

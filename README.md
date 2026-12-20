@@ -131,6 +131,11 @@ The `member_problem_report` capability accepts an authenticated JSON POST to
 the text and optional screenshot will be public. Heron stores re-encoded
 JPEGs under `problem-reports/` in the configured upload directory. Ensure
 the member site's public image path serves this directory over HTTPS.
+On success, Heron writes an INFO entry starting with `Report logged:` to its
+service log. It includes the authenticated user ID, username, repository,
+issue number and page path. The browser receives only a submission confirmation.
+For the systemd service, use `journalctl -u rv_api.service -g "Report logged:"`.
+
 Removing an issue from GitHub does not remove its image from Heron.
 For a takedown, remove the matching image from the upload directory as well.
 
