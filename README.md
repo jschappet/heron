@@ -113,8 +113,14 @@ For content admin dropdowns and editor fields, see [Adding a document type](docs
 
 ## Member site problem reports
 
-Set `HERON_SKAGIT_ISSUES_TOKEN` in the Heron service environment and restart
-Heron. Use a dedicated fine-grained GitHub token restricted to
+Set the token in the server’s untracked `config/application.toml` and restart Heron.
+
+```toml
+[github]
+skagit_issues_token = ""
+```
+
+Use a dedicated fine-grained GitHub token restricted to
 `jschappet/my.regenereateskagit.org` with [Issues write permission](https://docs.github.com/en/rest/issues/issues#create-an-issue).
 Keep it out of site builds, browser configuration, logs and source control.
 The token owner appears as the issue author. Without the token, direct

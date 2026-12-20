@@ -125,7 +125,7 @@ fn github_request(
         .post(format!("https://api.github.com/repos/{REPOSITORY}/issues"))
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "Heron-Skagit-Reports")
-        .bearer_auth(token.trim())
+        .bearer_auth(token)
         .json(&json!({"title":title,"body":body}))
 }
 
@@ -138,12 +138,10 @@ async fn submit(
     authorize(&host, &auth)?;
     let report = input.into_inner();
     let (title, mut body) = issue_text(&report)?;
-    let Some(token) = std::env::var("HERON_SKAGIT_ISSUES_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-    else {
+    let token = data.settings.github.skagit_issues_token.trim();
+    if token.is_empty() {
         return Ok(unavailable());
-    };
+    }
     {
         let key = format!("problem-report:{}:{}", host.0.id, auth.user_id);
         let mut limits = data
@@ -193,7 +191,7 @@ async fn submit(
         attachment = Some(file);
         body.push_str(&format!("\n\n![Screenshot]({url})"));
     }
-    let response = github_request(&client, &token, &title, &body).send().await;
+    let response = github_request(&client, token, &title, &body).send().await;
     if let Ok(response) = response {
         if response.status() == reqwest::StatusCode::CREATED {
             if let Ok(issue) = response.json::<Created>().await {

@@ -43,3 +43,7 @@ iot_storage_dir = "/assets/iot"
 account_sid="REPLACE_ME"
 auth_token="REPLACE_ME"
 phone_number="+1REPLACE_ME"
+
+[github]
+# Leave blank to disable direct issue submission and use email instead.
+skagit_issues_token = ""

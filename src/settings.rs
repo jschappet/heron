@@ -83,6 +83,18 @@ pub enum DeployedEnvironment {
     Production,
 }
 
+#[derive(Deserialize, Clone, Default)]
+pub struct Github {
+    #[serde(default)]
+    pub skagit_issues_token: String,
+}
+
+impl std::fmt::Debug for Github {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Github { skagit_issues_token: [redacted] }")
+    }
+}
+
 #[derive(Debug, Deserialize, Clone, Default)]
 #[allow(unused)]
 pub struct Settings {
@@ -96,6 +108,8 @@ pub struct Settings {
     pub email: Email,
     pub smtp: SmtpConfig,
     pub gpt: Gpt,
+    #[serde(default)]
+    pub github: Github,
     pub templates: String,
     #[serde(default)]
     pub dev_sites: Vec<crate::dev_sites::DevSite>,
@@ -141,5 +155,24 @@ impl Settings {
 
         // You can deserialize (and thus freeze) the entire configuration as
         s.try_deserialize()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_issue_token_loads_from_toml_and_is_redacted() {
+        let config = Config::builder()
+            .add_source(File::from_str(
+                "[github]\nskagit_issues_token = 'test-only-token'",
+                config::FileFormat::Toml,
+            ))
+            .build().unwrap();
+        let github: Github = config.get("github").unwrap();
+        assert_eq!(github.skagit_issues_token, "test-only-token");
+        assert!(!format!("{github:?}").contains("test-only-token"));
+        assert!(Settings::default().github.skagit_issues_token.is_empty());
     }
 }
