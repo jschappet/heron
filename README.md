@@ -111,6 +111,23 @@ See `settings.rs` for full available options.
 
 For content admin dropdowns and editor fields, see [Adding a document type](docs/doctypes.md).
 
+## Member site problem reports
+
+Set `HERON_SKAGIT_ISSUES_TOKEN` in the Heron service environment and restart
+Heron. Use a dedicated fine-grained GitHub token restricted to
+`jschappet/my.regenereateskagit.org` with [Issues write permission](https://docs.github.com/en/rest/issues/issues#create-an-issue).
+Keep it out of site builds, browser configuration, logs and source control.
+The token owner appears as the issue author. Without the token, direct
+submission returns 503 and the form offers email.
+
+The `member_problem_report` capability accepts an authenticated JSON POST to
+`/api/member/problem-report` on the member host. The reporter confirms that
+the text and optional screenshot will be public. Heron stores re-encoded
+JPEGs under `problem-reports/` in the configured upload directory. Ensure
+the member site's public image path serves this directory over HTTPS.
+Removing an issue from GitHub does not remove its image from Heron.
+For a takedown, remove the matching image from the upload directory as well.
+
 ## Project Structure
 
 ```

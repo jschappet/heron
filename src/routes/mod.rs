@@ -1,4 +1,5 @@
 mod onboarding;
+mod problem_reports;
 pub mod meshcore;
 mod meshcore_invites;
 pub mod member_feed;

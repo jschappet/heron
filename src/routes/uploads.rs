@@ -128,7 +128,7 @@ fn upload_request_origin(request: &HttpRequest) -> Result<reqwest::Url, Error> {
 }
 
 // Use the configured public path, but keep the URL on the site that received the upload.
-fn upload_image_url(mut origin: reqwest::Url, prefix: &str, filename: &str) -> Result<String, Error> {
+pub(super) fn upload_image_url(mut origin: reqwest::Url, prefix: &str, filename: &str) -> Result<String, Error> {
     let directory = origin.join(prefix.trim())
         .map_err(|_| actix_web::error::ErrorInternalServerError("Invalid upload URL"))?;
     let path = directory.path().trim_matches('/');
