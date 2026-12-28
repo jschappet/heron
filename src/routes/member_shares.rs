@@ -259,6 +259,7 @@ pub(crate) async fn create(
   let document=input.document_id.to_string();let draft=owned(conn,&document,host.0.id,auth.user_id)?;
   let user=users::get_user(conn,auth.user_id)?;
   let author=user.user_details.0.get("display_name").and_then(|v|v.as_str()).unwrap_or("A Regenerate Skagit member");
+  let author=if draft.doc_type==DocType::Experiment && draft.author.as_deref()==Some("Anonymous") {"Anonymous"} else {author};
   let id=Uuid::new_v4().to_string();let kind=if draft.doc_type==DocType::Invitation{"invitation"}else{"experiment"};
   // An owner explicitly submits only the title, description, image, and public text shown in the preview.
   // No draft details, notebook, step drafts, recipient data, or ledger metadata is serialized.

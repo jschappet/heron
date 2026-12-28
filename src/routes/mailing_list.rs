@@ -584,40 +584,26 @@ mod integration_tests {
 
     #[test]
     fn verify_handlebars_templates() {
-     let mut handlebars = Handlebars::new();
+        let mut handlebars = Handlebars::new();
+        handlebars.register_template_file("html", "templates/email/verify_token.hbs").unwrap();
+        handlebars.register_template_file("text", "templates/email/verify_token_text.hbs").unwrap();
+        let context = AccountVerificationContext {
+            user_name: "river&bank",
+            verification_link: "https://example.org/api/auth/token/sample",
+            site_name: "Regenerate Skagit",
+        };
 
-    // Load template from file
-    handlebars.register_template_file(
-        "verify_token",
-        "templates/email/verify_token.hbs",
-    ).unwrap();
-
-    let context = AccountVerificationContext {
-        user_name: "Test User",
-        verification_link: "SomeLink",
-        site_name: "test"
-    };
-
-
-    let html_body = handlebars.render("verify_token", &context).unwrap();
-    log::info!("Html Body: {:?}", html_body);
-
-
-    // Load template from file
-    handlebars.register_template_file(
-        "verify_token_text",
-        "templates/email/verify_token_text.hbs",
-    ).unwrap();
-    
-
-    let text_body = handlebars.render("verify_token_text", &context).unwrap();
-    log::info!("Text Body: {:?}", text_body);
-    assert!(html_body.contains(&context.verification_link));
-    assert!(html_body.contains(&context.user_name));
-    
-    assert!(text_body.contains(&context.verification_link));
-    assert!(text_body.contains(&context.user_name));
-    
+        let html = handlebars.render("html", &context).unwrap();
+        let text = handlebars.render("text", &context).unwrap();
+        for body in [&html, &text] {
+            assert!(body.contains("Welcome to Regenerate Skagit!"));
+            assert!(body.contains("within one hour"));
+            assert!(body.contains(context.verification_link));
+        }
+        assert!(html.contains("<strong>Your username</strong>"));
+        assert!(html.contains("river&amp;bank"));
+        assert!(html.contains(&format!(r#"href="{}""#, context.verification_link)));
+        assert!(text.contains("\nYour username: river&bank\n"));
     }
 }
 

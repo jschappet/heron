@@ -158,12 +158,27 @@ fn clean_payload(new: &mut NewDraft, owner: i32, host_id: i32, status: &str) -> 
     Ok(())
 }
 
+// Only the owner of a favorite-spot story may opt into or out of anonymity.
+// Never accept a free-form byline through this option.
+fn spot_anonymity(payload: &NewDraft, actor: i32) -> Option<bool> {
+    let meta = &payload.meta.as_ref()?.0;
+    let key = meta.get("experiment_id")?.as_str()?;
+    if payload.submitted_by != Some(actor) || payload.doc_type != "experiment"
+        || !is_journey(&payload.meta) || !key.starts_with("raft-story-enter-")
+        || !key.ends_with("-storming-the-sound") {
+        return None;
+    }
+    meta.get("spot_anonymous")?.as_bool()
+}
+
 // The display byline is separate from submitted_by (ownership). Only a site
 // administrator may override it; metadata must not shadow it during export.
 fn set_author(payload: &mut NewDraft, auth: &AuthContext, host_id: i32,
     existing: Option<&str>, default_name: &str) {
     let admin = require_role_for_host(auth, host_id, &[MemberRole::Admin]).is_ok();
-    let author = if admin {
+    let author = if let Some(anonymous) = spot_anonymity(payload, auth.user_id) {
+        if anonymous { "Anonymous" } else { default_name }.to_owned()
+    } else if admin {
         payload.author.as_deref().filter(|s| !s.trim().is_empty())
             .or(existing).unwrap_or(default_name).to_owned()
     } else {
@@ -354,7 +369,7 @@ pub async fn update_draft_api(data: web::Data<AppState>, id: web::Path<i32>, aut
             updated.reviewed_at=None; updated.review_notes=None;
         }
         let existing = draft.author.as_deref().filter(|s| !s.trim().is_empty());
-        let name = if existing.is_none() { author_name(conn, draft.submitted_by)? } else { String::new() };
+        let name = if existing.is_none() || spot_anonymity(&updated, auth_context.user_id) == Some(false) { author_name(conn, draft.submitted_by)? } else { String::new() };
         set_author(&mut updated, &auth_context, host.0.id, existing, &name);
         if updated.doc_type != draft.doc_type.value() {
             return Err(AppError::BadRequest("Content type cannot be changed".into()));
@@ -1759,6 +1774,22 @@ mod content_permissions_tests {
         let original_revision = draft_revisions::metadata(&mut conn, saved.id).unwrap();
         let restored = draft_revisions::restore(&mut conn, edited.id, &original_revision.revision_id, 7).unwrap();
         assert_eq!(restored.tag_names(), saved.tag_names());
+    }
+
+    #[test]
+    fn spot_byline_uses_only_anonymous_or_owner_profile() {
+        let mut payload: NewDraft = serde_json::from_value(json!({
+            "doc_type":"experiment","title":"Park","body_md":"","submitted_by":7,
+            "meta":{"journey_version":1,"experiment_id":"raft-story-enter-test-storming-the-sound","spot_anonymous":true}
+        })).unwrap();
+        let member = auth(7, 1, MemberRole::Member);
+        set_author(&mut payload, &member, 1, None, "Jamie");
+        assert_eq!(payload.author.as_deref(), Some("Anonymous"));
+        payload.meta.as_mut().unwrap().0["spot_anonymous"] = json!(false);
+        set_author(&mut payload, &auth(8,1,MemberRole::Reviewer), 1, Some("Anonymous"), "Other");
+        assert_eq!(payload.author.as_deref(), Some("Anonymous"));
+        set_author(&mut payload, &member, 1, Some("Anonymous"), "Jamie");
+        assert_eq!(payload.author.as_deref(), Some("Jamie"));
     }
 
     #[test]

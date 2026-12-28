@@ -17,9 +17,10 @@ use crate::types::TokenPurpose;
 use crate::validator::AuthContext;
 
 #[derive(Deserialize)]
-pub struct UpdateUserDetailsRequest {
-    //pub user_id: i32,
-    pub user_details: serde_json::Value,
+#[serde(untagged)]
+pub enum UpdateUserDetailsRequest {
+    Details { user_details: serde_json::Value },
+    Name { display_name: String },
 }
 
 // #[post("")]
@@ -145,7 +146,21 @@ async fn update_user_details_api(
     let pool = &data.db_pool;
     let mut conn = pool.get().expect("Failed to get DB connection");
 
-    match update_user_details(&mut conn, auth_context.user_id, req.user_details.clone()) {
+    let details = match req.into_inner() {
+        UpdateUserDetailsRequest::Details { user_details } => user_details,
+        UpdateUserDetailsRequest::Name { display_name } => {
+            let name = display_name.trim();
+            if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+                return HttpResponse::BadRequest().body("Enter a name up to 100 characters.");
+            }
+            // Patch one field atomically. The public profile omits private settings.
+            return match patch_display_name(&mut conn, auth_context.user_id, name) {
+                Ok(1) => HttpResponse::Ok().json(serde_json::json!({"display_name":name})),
+                _ => HttpResponse::InternalServerError().body("Could not save the display name"),
+            };
+        }
+    };
+    match update_user_details(&mut conn, auth_context.user_id, details) {
         Ok(user) => HttpResponse::Ok().json(user),
         Err(_) => HttpResponse::InternalServerError().body("Failed to update user details"),
     }
@@ -480,3 +495,34 @@ pub fn admin_scope(path: &RoutePath) -> Scope {
     //     .service(set_password_new)
     //     .service(reset_password_token)
     //     .service(get_reset_password_page)
+fn patch_display_name(conn: &mut diesel::SqliteConnection, user_id: i32, name: &str) -> diesel::QueryResult<usize> {
+    use diesel::{RunQueryDsl, sql_types::{Text, Integer}};
+    diesel::sql_query(
+        "UPDATE users SET user_details=json_set(CASE WHEN json_type(user_details)='null'
+         THEN '{}' ELSE user_details END,'$.display_name',?) WHERE id=?
+         AND json_type(user_details) IN ('object','null')"
+    ).bind::<Text,_>(name).bind::<Integer,_>(user_id).execute(conn)
+}
+
+#[cfg(test)]
+mod profile_name_tests {
+    use super::patch_display_name;
+    use diesel::{Connection, RunQueryDsl, SqliteConnection, connection::SimpleConnection};
+
+    #[test]
+    fn name_patch_preserves_settings_and_other_accounts() {
+        let mut conn = SqliteConnection::establish(":memory:").unwrap();
+        conn.batch_execute(r#"CREATE TABLE users(id INTEGER PRIMARY KEY, user_details TEXT);
+            INSERT INTO users VALUES (1,'{"bio":"Orcas","show_in_directory":false}'),(2,'{}');"#).unwrap();
+        assert_eq!(patch_display_name(&mut conn, 1, "Renée Stone").unwrap(), 1);
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type=diesel::sql_types::Text)]
+            user_details: String,
+        }
+        let rows = diesel::sql_query("SELECT user_details FROM users ORDER BY id").load::<Row>(&mut conn).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&rows[0].user_details).unwrap(),
+            serde_json::json!({"display_name":"Renée Stone","bio":"Orcas","show_in_directory":false}));
+        assert_eq!(rows[1].user_details, "{}");
+    }
+}

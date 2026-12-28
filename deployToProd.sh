@@ -1,5 +1,14 @@
 #!/bin/zsh
 set -e
+cd "${0:A:h}"
+
+# Heron reads both verification templates from disk when a user registers.
+for template in templates/email/verify_token{,_text}.hbs; do
+  if [[ ! -s "$template" ]]; then
+    echo "Missing or empty verification template: $template" >&2
+    exit 1
+  fi
+done
 
 # ----------------------------
 
@@ -66,7 +75,12 @@ mkdir -p $REMOTE_BASE/$RELEASE_DIR
 
 echo "Syncing Directories" 
 rsync -a --progress  migrations/  $REMOTE:$REMOTE_BASE/$RELEASE_DIR/migrations
-rsync -a --progress  templates/   $REMOTE:$REMOTE_BASE/$RELEASE_DIR/templates
+rsync -a --progress templates/ "$REMOTE:$REMOTE_BASE/$RELEASE_DIR/templates/"
+ssh "$REMOTE" "
+  cd '$REMOTE_BASE/$RELEASE_DIR' &&
+  test -s templates/email/verify_token.hbs &&
+  test -s templates/email/verify_token_text.hbs
+" || { echo "Release is missing verification email templates" >&2; exit 1; }
 echo "Sending rv_api"
 rsync -a --progress  rv_api       $REMOTE:$REMOTE_BASE/$RELEASE_DIR/rv_api
 echo "Sending restart.sh $REMOTE:$REMOTE_BASE/$RELEASE_DIR/ "
@@ -85,7 +99,13 @@ echo "Activating Release"
 
 ssh $REMOTE "cd $REMOTE_BASE; chmod +x $RELEASE_DIR/rv_api $RELEASE_DIR/restart.sh "
 
-ssh $REMOTE "cd $REMOTE_BASE; ln -sfn $RELEASE_DIR/templates templates "
+ssh "$REMOTE" "
+  cd '$REMOTE_BASE' &&
+  { test ! -e templates || test -L templates; } &&
+  ln -sfn '$RELEASE_DIR/templates' templates &&
+  test -r templates/email/verify_token.hbs &&
+  test -r templates/email/verify_token_text.hbs
+" || { echo "Could not activate verification email templates" >&2; exit 1; }
 ssh $REMOTE "cd $REMOTE_BASE; ln -sfn $RELEASE_DIR/migrations migrations " 
 ssh $REMOTE "cd $REMOTE_BASE; ln -sfn $RELEASE_DIR/rv_api rv_api "
 ssh $REMOTE "cd $REMOTE_BASE; ln -sfn $RELEASE_DIR/restart.sh restart.sh "

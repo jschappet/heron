@@ -1,3 +1,14 @@
-<p>Hello {{user_name}},</p>
-<p>Welcome to {{site_name}}! Please verify your account by clicking the link below:</p>
-<p><a href="{{verification_link}}">Verify Account</a></p>
+<div style="max-width:520px;margin:0 auto;padding:24px;font:16px/1.6 Arial,sans-serif;color:#243a30">
+  <h1 style="font-size:25px;line-height:1.3">Welcome to {{site_name}}!</h1>
+  <p>We’re glad you’re here. Thanks for joining our community.</p>
+  <p style="background:#edf3ea;padding:14px;border-radius:8px;overflow-wrap:anywhere">
+    <strong>Your username</strong><br>
+    <span style="font-size:20px">{{user_name}}</span>
+  </p>
+  <p>Verify your email within one hour to activate your account. Keep this email handy so you can find your username when you sign in.</p>
+  <p><a href="{{verification_link}}" style="display:inline-block;background:#28533d;color:#ffffff;padding:12px 20px;border-radius:6px;font-weight:bold;text-decoration:none">Verify my email</a></p>
+  <p style="font-size:14px">If the button doesn’t work, copy this link into your browser:<br>
+    <a style="color:#28533d;overflow-wrap:anywhere" href="{{verification_link}}">{{verification_link}}</a>
+  </p>
+  <p style="font-size:14px;color:#526257">If you didn’t create this account, you can ignore this email.</p>
+</div>
