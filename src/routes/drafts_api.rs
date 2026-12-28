@@ -158,14 +158,15 @@ fn clean_payload(new: &mut NewDraft, owner: i32, host_id: i32, status: &str) -> 
     Ok(())
 }
 
-// Only the owner of a favorite-spot story may opt into or out of anonymity.
+// Only the owner of a Skagit story may opt into or out of anonymity.
 // Never accept a free-form byline through this option.
 fn spot_anonymity(payload: &NewDraft, actor: i32) -> Option<bool> {
     let meta = &payload.meta.as_ref()?.0;
     let key = meta.get("experiment_id")?.as_str()?;
     if payload.submitted_by != Some(actor) || payload.doc_type != "experiment"
         || !is_journey(&payload.meta) || !key.starts_with("raft-story-enter-")
-        || !key.ends_with("-storming-the-sound") {
+        || !["-storming-the-sound", "-storming-the-sound-attention", "-storming-the-sound-experience"]
+            .iter().any(|suffix| key.ends_with(suffix)) {
         return None;
     }
     meta.get("spot_anonymous")?.as_bool()
@@ -1783,13 +1784,20 @@ mod content_permissions_tests {
             "meta":{"journey_version":1,"experiment_id":"raft-story-enter-test-storming-the-sound","spot_anonymous":true}
         })).unwrap();
         let member = auth(7, 1, MemberRole::Member);
-        set_author(&mut payload, &member, 1, None, "Jamie");
-        assert_eq!(payload.author.as_deref(), Some("Anonymous"));
-        payload.meta.as_mut().unwrap().0["spot_anonymous"] = json!(false);
-        set_author(&mut payload, &auth(8,1,MemberRole::Reviewer), 1, Some("Anonymous"), "Other");
-        assert_eq!(payload.author.as_deref(), Some("Anonymous"));
-        set_author(&mut payload, &member, 1, Some("Anonymous"), "Jamie");
-        assert_eq!(payload.author.as_deref(), Some("Jamie"));
+        for suffix in ["", "-attention", "-experience"] {
+            let meta = &mut payload.meta.as_mut().unwrap().0;
+            meta["experiment_id"] = json!(format!("raft-story-enter-test-storming-the-sound{suffix}"));
+            meta["spot_anonymous"] = json!(true);
+            set_author(&mut payload, &member, 1, None, "Jamie");
+            assert_eq!(payload.author.as_deref(), Some("Anonymous"));
+            payload.meta.as_mut().unwrap().0["spot_anonymous"] = json!(false);
+            set_author(&mut payload, &auth(8,1,MemberRole::Reviewer), 1, Some("Anonymous"), "Other");
+            assert_eq!(payload.author.as_deref(), Some("Anonymous"));
+            set_author(&mut payload, &member, 1, Some("Anonymous"), "Jamie");
+            assert_eq!(payload.author.as_deref(), Some("Jamie"));
+        }
+        payload.meta.as_mut().unwrap().0["experiment_id"] = json!("raft-story-enter-test-unrelated");
+        assert_eq!(spot_anonymity(&payload, 7), None);
     }
 
     #[test]
