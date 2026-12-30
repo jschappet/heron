@@ -676,6 +676,27 @@ fn approve_reviewed_draft(
     })?)
 }
 
+fn reject_story(conn: &mut diesel::SqliteConnection, draft: &Draft, reviewer: i32) -> Result<Draft, AppError> {
+    if draft.status != "submitted" || draft.doc_type != DocType::Experiment || !is_journey(&draft.meta) {
+        return Err(AppError::BadRequest("Only submitted stories can be rejected".into()));
+    }
+    Ok(draft_revisions::change(conn, draft.id, Some(reviewer), "reject", |payload| {
+        payload.status = Some("rejected".into());
+        payload.reviewed_by = Some(reviewer);
+        payload.reviewed_at = Some(chrono::Utc::now().naive_utc());
+    })?)
+}
+
+pub async fn reject_story_api(data: web::Data<AppState>, id: web::Path<i32>, auth: AuthContext, host: HostContext) -> Result<HttpResponse, AppError> {
+    review_access(&auth, host.0.id)?;
+    let mut conn = data.db_conn()?;
+    let saved = conn.immediate_transaction::<_, AppError, _>(|conn| {
+        let draft = checked_draft(conn, *id, &auth, host.0.id, false)?;
+        reject_story(conn, &draft, auth.user_id)
+    })?;
+    revision_response(&mut conn, saved, auth.user_id)
+}
+
 pub async fn approve_draft_api(data: web::Data<AppState>, id: web::Path<i32>, auth: AuthContext, host: HostContext, body: web::Bytes) -> Result<HttpResponse, AppError> {
     review_access(&auth, host.0.id)?;
     let input = if body.is_empty() { ApprovalInput::default() } else {
@@ -1249,6 +1270,7 @@ pub fn scope(path: &RoutePath) -> Scope {
         .service(register("content_get", Method::GET, path.as_str(), "get/{id}", get_draft_api, MemberRole::Member))
         .service(register("content_update", Method::POST, path.as_str(), "update/{id}", update_draft_api, MemberRole::Member))
         .service(register("content_submit", Method::POST, path.as_str(), "{id}/submit", submit_draft_api, MemberRole::Member))
+        .service(register("content_reject", Method::POST, path.as_str(), "{id}/reject", reject_story_api, MemberRole::Reviewer))
         .service(register("content_approve", Method::POST, path.as_str(), "{id}/approve", approve_draft_api, MemberRole::Reviewer))
 }
 
@@ -1812,6 +1834,26 @@ mod journey_tests {
         crate::test_support::db::install_draft_graph(&mut conn);
         conn
     }
+    #[test]
+    fn reject_only_submitted_stories_and_keep_the_author_copy() {
+        let mut conn = database();
+        let mut new = payload();
+        prepare_journey(&mut new, None).unwrap();
+        let draft = DraftService::create_draft(&mut conn, &new).unwrap();
+        assert!(reject_story(&mut conn, &draft, 8).is_err());
+        let submitted = submit_draft(&mut conn, draft.id).unwrap();
+        let mut unrelated = submitted.clone();
+        unrelated.meta = None;
+        assert!(reject_story(&mut conn, &unrelated, 8).is_err());
+        let rejected = reject_story(&mut conn, &submitted, 8).unwrap();
+        assert_eq!(rejected.status, "rejected");
+        assert_eq!(rejected.reviewed_by, Some(8));
+        assert!(rejected.reviewed_at.is_some());
+        assert_eq!(rejected.body_md, submitted.body_md);
+        assert_eq!(rejected.details, submitted.details);
+        assert!(reject_story(&mut conn, &rejected, 8).is_err());
+    }
+
     #[test]
     fn notebook_survives_save_but_never_review_or_markdown() {
         let mut conn = database();
