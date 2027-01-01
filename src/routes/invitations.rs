@@ -918,7 +918,7 @@ mod tests {
                 assert_eq!(map_places[0]["viewer_id"], root);
                 assert_eq!(map_places[0]["latitude"], 48.4);
                 assert!(map_places[0].get("metadata").is_none());
-                assert_eq!(body(map(7).await.unwrap()).await, json!([]));
+                assert_eq!(body(map(7).await.unwrap()).await[0]["is_mine"], true);
                 assert_eq!(result[0]["title"], "A nearby story");
                 assert!(result[0].get("metadata").is_none());
                 assert_eq!(body(feed(7, json!({})).await.unwrap()).await[0]["kind"], "story");
@@ -931,12 +931,16 @@ mod tests {
             let payload: NewDraft = serde_json::from_value(json!({
                 "doc_type": "experiment", "title": "Reviewed map story", "body_md": "Story",
                 "host_id": 1, "submitted_by": 7,
-                "meta": {"journey_version": 1, "latitude": 48.5, "longitude": -122.4}
+                "meta": {"journey_version": 1, "latitude": 48.5, "longitude": -122.4,
+                    "event_id":"storming-the-sound-01", "experiment_id":"raft-story-enter-workspace-storming-the-sound"}
             })).unwrap();
             let draft = crate::services::draft_service::DraftService::create_draft(&mut conn, &payload).unwrap();
             crate::models::drafts::approve_draft(&mut conn, draft.id, 8).unwrap()
         };
-        assert_eq!(body(map(9).await.unwrap()).await, json!([]));
+        let reviewed = body(map(9).await.unwrap()).await;
+        assert_eq!(reviewed[0]["event_id"], "storming-the-sound-01");
+        assert_eq!(reviewed[0]["story_type"], "spot");
+        assert!(reviewed[0]["story_key"].is_null());
         {
             let mut conn = f.data.db_conn().unwrap();
             crate::models::drafts::deploy_draft(&mut conn, approved.id, 8).unwrap();
@@ -944,7 +948,8 @@ mod tests {
         let map_places = body(map(9).await.unwrap()).await;
         assert_eq!(map_places[0]["title"], "Reviewed map story");
         assert_eq!(map_places[0]["longitude"], -122.4);
-        assert_eq!(body(map(7).await.unwrap()).await, json!([]));
+        assert_eq!(map_places[0]["event_id"], "storming-the-sound-01");
+        assert_eq!(body(map(7).await.unwrap()).await[0]["is_mine"], true);
     }
 
     #[actix_web::test]

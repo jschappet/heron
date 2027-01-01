@@ -195,6 +195,10 @@ struct MapPlace {
     is_mine: bool,
     #[diesel(sql_type = Nullable<Text>)]
     story_key: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    story_type: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    event_id: Option<String>,
 }
 
 pub(super) async fn experiment_map(
@@ -209,7 +213,7 @@ pub(super) async fn experiment_map(
     let places = diesel::sql_query(
         "WITH public_places AS (
             SELECT s.document_id AS id, s.title, s.experiment_id AS viewer_id,
-                snapshot.submitted_by AS owner_id, NULL AS story_key,
+                snapshot.submitted_by AS owner_id, NULL AS story_key, NULL AS event_id,
                 json_extract(snapshot.meta, '$.feed_location.latitude') AS latitude,
                 json_extract(snapshot.meta, '$.feed_location.longitude') AS longitude, NULL AS location_precision
             FROM experiment_view_sections s
@@ -224,7 +228,7 @@ pub(super) async fn experiment_map(
                 AND s.doc_type='story' AND s.audience='public'
             UNION ALL
             SELECT d.document_id, snapshot.title, NULL, snapshot.submitted_by,
-                json_extract(snapshot.meta, '$.experiment_id'),
+                json_extract(snapshot.meta, '$.experiment_id'), json_extract(snapshot.meta, '$.event_id'),
                 json_extract(snapshot.meta, '$.latitude'), json_extract(snapshot.meta, '$.longitude'),
                 json_extract(snapshot.meta, '$.location_precision')
             FROM draft_documents d
@@ -235,7 +239,12 @@ pub(super) async fn experiment_map(
             WHERE head.host_id=? AND head.status!='deleted'
                 AND snapshot.doc_type='experiment' AND json_extract(snapshot.meta, '$.journey_version')=1
         )
-        SELECT id, title, viewer_id, CAST(latitude AS REAL) AS latitude, CAST(longitude AS REAL) AS longitude, location_precision,
+        SELECT id, title, viewer_id, event_id, CAST(latitude AS REAL) AS latitude, CAST(longitude AS REAL) AS longitude, location_precision,
+            CASE
+                WHEN story_key GLOB 'raft-story-enter-*-storming-the-sound' THEN 'spot'
+                WHEN story_key GLOB 'raft-story-enter-*-storming-the-sound-attention' THEN 'attention'
+                WHEN story_key GLOB 'raft-story-enter-*-storming-the-sound-experience' THEN 'experience'
+            END AS story_type,
             owner_id=? AS is_mine, CASE WHEN owner_id=? THEN story_key END AS story_key
         FROM public_places
         WHERE typeof(latitude) IN ('integer','real') AND latitude BETWEEN -90 AND 90
