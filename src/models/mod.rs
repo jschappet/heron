@@ -34,3 +34,4 @@ pub mod draft_graph;
 pub mod draft_work;
 
 pub mod role_groups;
+pub mod event_story;

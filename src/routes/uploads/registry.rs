@@ -123,6 +123,18 @@ pub(super) async fn list(
     for row in rows {
         let mut value = json!(row);
         if row.removed_at.is_none() {
+            if let Some(full) = super::photos::full_name(&row.file_path) {
+                if Path::new(&data.settings.web_config.upload_dir)
+                    .join(&full)
+                    .is_file()
+                {
+                    value["full_url"] = json!(upload_image_url(
+                        origin.clone(),
+                        &data.settings.web_config.image_site_path,
+                        &full
+                    )?);
+                }
+            }
             value["url"] = json!(upload_image_url(
                 origin.clone(),
                 &data.settings.web_config.image_site_path,
@@ -172,7 +184,10 @@ fn remove_file(
     actor: i32,
     id: Uuid,
 ) -> Result<(), AppError> {
-    conn.immediate_transaction(|conn| {
+    // Retain temporary hard links until the audit change commits. If either
+    // removal or the transaction fails, restore any missing public files.
+    let mut backups = Vec::new();
+    let result = conn.immediate_transaction(|conn| {
         let row=diesel::sql_query("SELECT u.file_path,CASE WHEN u.sheet_id IS NOT NULL AND d.host_id=u.host_id
             AND d.doc_type='enter_workspace' AND d.status='draft' AND d.submitted_by=u.uploaded_by
             THEN d.id END AS paper_draft FROM uploads u
@@ -198,12 +213,37 @@ fn remove_file(
         }
         diesel::sql_query("UPDATE uploads SET review_status='removed',removed_at=CURRENT_TIMESTAMP,removed_by=? WHERE id=? AND host_id=?")
             .bind::<Integer,_>(actor).bind::<Text,_>(id.to_string()).bind::<Integer,_>(host).execute(conn)?;
-        // A missing file can still have a stale record. Other I/O errors roll back the changes.
-        if let Err(e)=std::fs::remove_file(root.join(path)) {
-            if e.kind()!=std::io::ErrorKind::NotFound {return Err(AppError::Internal("Unable to remove upload".into()));}
+        let files = super::photos::full_name(&row.file_path).into_iter().chain([row.file_path]);
+        for name in files {
+            let file = root.join(name);
+            let backup = tempfile::Builder::new().prefix(".removing-").tempfile_in(root)
+                .map_err(|_| AppError::Internal("Cannot stage upload removal".into()))?;
+            let backup = backup.into_temp_path();
+            std::fs::remove_file(&backup).map_err(|_| AppError::Internal("Cannot stage upload removal".into()))?;
+            match std::fs::hard_link(&file, &backup) {
+                Ok(()) => backups.push((file, backup)),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(AppError::Internal("Cannot stage upload removal".into())),
+            }
+        }
+        for (file, _) in &backups {
+            std::fs::remove_file(file).map_err(|_| AppError::Internal("Unable to remove upload".into()))?;
         }
         Ok(())
-    })
+    });
+    if result.is_err() {
+        for (file, backup) in backups {
+            if let Err(e) = std::fs::hard_link(&backup, &file) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    log::error!(
+                        "Unable to restore upload {id}: {e}. Recovery file: {:?}",
+                        backup.keep()
+                    );
+                }
+            }
+        }
+    }
+    result
 }
 
 pub(super) async fn remove(
@@ -309,14 +349,36 @@ mod tests {
                 .insert_header(("test-user", user.to_owned()))
                 .to_request()
         };
-        let response=test::call_service(&app,req(test::TestRequest::post().uri("/api/upload")
-          .insert_header(("Content-Type","multipart/form-data; boundary=test"))
-          .set_payload("--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skagit.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nimage\r\n--test--\r\n"),"7")).await;
+        let mut original = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1536, 768)
+            .write_to(&mut original, image::ImageFormat::Jpeg)
+            .unwrap();
+        let bytes = original.into_inner();
+        let mut multipart = b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skagit.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".to_vec();
+        multipart.extend_from_slice(&bytes);
+        multipart.extend_from_slice(b"\r\n--test--\r\n");
+        let response = test::call_service(
+            &app,
+            req(
+                test::TestRequest::post()
+                    .uri("/api/upload")
+                    .insert_header(("Content-Type", "multipart/form-data; boundary=test"))
+                    .set_payload(multipart),
+                "7",
+            ),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let result: serde_json::Value = test::read_body_json(response).await;
         let url = result["url"].as_str().unwrap();
         let filename = url.rsplit('/').next().unwrap();
-        assert_eq!(fs::read(root.path().join(filename)).unwrap(), b"image");
+        assert_eq!(
+            image::image_dimensions(root.path().join(filename)).unwrap(),
+            (1024, 512)
+        );
+        let full = format!("{}_full.jpg", result["id"].as_str().unwrap());
+        assert!(result["full_url"].as_str().unwrap().ends_with(&full));
+        assert_eq!(fs::read(root.path().join(&full)).unwrap(), bytes);
         let list = "/api/upload/admin";
         let remove = format!("{list}/{}", result["id"].as_str().unwrap());
         for user in ["7", "9"] {
@@ -350,7 +412,8 @@ mod tests {
         let row = &rows["uploads"][0];
         assert_eq!(row["username"], "member-7");
         assert_eq!(row["original_filename"], "skagit.jpg");
-        assert_eq!(row["size_bytes"], 5);
+        assert_eq!(row["size_bytes"], bytes.len());
+        assert_eq!(row["full_url"], result["full_url"]);
         assert_eq!(row["url"], url);
         assert_eq!(row["sheet_id"], "SE2FY-AP3QM");
         assert!(row["document_id"].is_string());
@@ -372,7 +435,7 @@ mod tests {
                 .status(),
             StatusCode::NO_CONTENT
         );
-        assert!(!root.path().join(filename).exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         assert_eq!(
             test::call_service(&app, req(test::TestRequest::delete().uri(&remove), "8"))
                 .await
@@ -418,11 +481,14 @@ mod tests {
         )
         .unwrap();
         fs::create_dir(root.path().join(&path)).unwrap();
+        let full = root.path().join(format!("{id}_full.jpg"));
+        fs::write(&full, b"original").unwrap();
         assert!(matches!(
             remove_file(&mut c, root.path(), 2, 9, id),
             Err(AppError::NotFound(_))
         ));
         assert!(remove_file(&mut c, root.path(), 1, 8, id).is_err());
+        assert_eq!(fs::read(full).unwrap(), b"original");
         assert_eq!(search(&mut c, 1, &Filter::default()).unwrap().len(), 1);
         assert!(search(&mut c, 2, &Filter::default()).unwrap().is_empty());
         c.batch_execute(include_str!(

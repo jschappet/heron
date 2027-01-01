@@ -12,6 +12,7 @@ use crate::types::method::Method;
 use actix_files::NamedFile;
 use serde::{Deserialize, Serialize};
 
+mod photos;
 mod registry;
 use crate::{
     app_state::AppState, middleware::host::HostContext, types::MemberRole,
@@ -98,18 +99,8 @@ async fn upload(
         .filter(|v| v.len() <= 12 && !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or("bin");
     let id = Uuid::new_v4();
-    let filename = format!("{id}.{ext}");
-    let url = upload_image_url(origin, &config.image_site_path, &filename)?;
     tokio::fs::create_dir_all(dir).await?;
-    // A cancelled or failed multipart stream drops its temporary file automatically.
-    let mut builder = tempfile::Builder::new();
-    // Match File::create permissions (subject to umask) for the static file server.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
-    let temp = builder.tempfile_in(dir)?;
+    let temp = photos::stage(dir)?;
     let mut file = tokio::fs::File::from_std(temp.reopen()?);
     let mut size = 0i64;
     while let Some(chunk) = field.next().await {
@@ -119,17 +110,37 @@ async fn upload(
     }
     file.flush().await?;
     drop(file);
+    let photo = photos::process(temp, ext.to_owned(), mime).await?;
+    let filename = format!("{id}.{}", photo.extension);
+    let url = upload_image_url(origin.clone(), &config.image_site_path, &filename)?;
+    let mut response = json!({"url":url,"id":id});
     let mut conn = data.db_conn()?;
+    // Both files are staged in the destination directory. Link without overwriting
+    // existing files, then drop the temporary names when this request finishes.
     let target = dir.join(&filename);
-    temp.persist_noclobber(&target).map_err(|e| e.error)?;
+    let full = if let Some(preview) = &photo.preview {
+        let full_name = photos::full_name(&filename).unwrap();
+        response["full_url"] = json!(upload_image_url(origin, &config.image_site_path, &full_name)?);
+        let full = dir.join(full_name);
+        fs::hard_link(photo.source.path(), &full)?;
+        if let Err(error) = fs::hard_link(preview.path(), &target) {
+            let _ = fs::remove_file(full);
+            return Err(error.into());
+        }
+        Some(full)
+    } else {
+        fs::hard_link(photo.source.path(), &target)?;
+        None
+    };
     if let Err(error) = registry::record(&mut conn, registry::NewUpload {
         id, host: host.0.id, owner: user.user_id, filename: &original,
-        path: &filename, mime: &mime, size,
+        path: &filename, mime: &photo.mime, size,
     }) {
         let _ = fs::remove_file(&target);
+        if let Some(full) = full { let _ = fs::remove_file(full); }
         return Err(crate::errors::app_error::AppError::from(error).into());
     }
-    Ok(HttpResponse::Ok().json(json!({"url":url,"id":id})))
+    Ok(HttpResponse::Ok().json(response))
 }
 
 // #[post("/api/transcription/upload")]

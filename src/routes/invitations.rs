@@ -899,7 +899,10 @@ mod tests {
         };
         let nearby = json!({"latitude": 48.5, "longitude": -122.3});
         assert_eq!(body(feed(9, nearby.clone()).await.unwrap()).await, json!([]));
-        let map = |user| member_feed::experiment_map(f.data.clone(), auth(user), host(1));
+        let map = |user| member_feed::experiment_map(web::Query::from_query("").unwrap(), f.data.clone(), auth(user), host(1));
+        let read = |id: &str| member_feed::experiment_map(
+            web::Query::from_query(&format!("story={id}")).unwrap(), f.data.clone(), auth(9), host(1));
+        assert!(read(&revision.document_id).await.is_err());
         assert_eq!(body(map(9).await.unwrap()).await, json!([]));
         for audience in ["public", "private"] {
             experiment_viewer::publish(
@@ -914,11 +917,17 @@ mod tests {
             assert_eq!(result.as_array().unwrap().len(), usize::from(audience == "public"));
             let map_places = body(map(9).await.unwrap()).await;
             assert_eq!(map_places.as_array().unwrap().len(), usize::from(audience == "public"));
+            if audience != "public" {
+                assert!(read(&revision.document_id).await.is_err());
+            }
             if audience == "public" {
+                let detail = body(read(&revision.document_id).await.unwrap()).await;
+                assert_eq!(detail["body"], "Story text");
+                assert!(detail.get("story_key").is_none());
                 assert_eq!(map_places[0]["viewer_id"], root);
                 assert_eq!(map_places[0]["latitude"], 48.4);
                 assert!(map_places[0].get("metadata").is_none());
-                assert_eq!(body(map(7).await.unwrap()).await, json!([]));
+                assert_eq!(body(map(7).await.unwrap()).await[0]["is_mine"], true);
                 assert_eq!(result[0]["title"], "A nearby story");
                 assert!(result[0].get("metadata").is_none());
                 assert_eq!(body(feed(7, json!({})).await.unwrap()).await[0]["kind"], "story");
@@ -936,7 +945,10 @@ mod tests {
             let draft = crate::services::draft_service::DraftService::create_draft(&mut conn, &payload).unwrap();
             crate::models::drafts::approve_draft(&mut conn, draft.id, 8).unwrap()
         };
-        assert_eq!(body(map(9).await.unwrap()).await, json!([]));
+        let listed = body(map(9).await.unwrap()).await;
+        let id = listed[0]["id"].as_str().unwrap();
+        assert!(listed[0].get("public_story").is_none());
+        assert_eq!(body(read(id).await.unwrap()).await["body"], "Story");
         {
             let mut conn = f.data.db_conn().unwrap();
             crate::models::drafts::deploy_draft(&mut conn, approved.id, 8).unwrap();
@@ -944,7 +956,7 @@ mod tests {
         let map_places = body(map(9).await.unwrap()).await;
         assert_eq!(map_places[0]["title"], "Reviewed map story");
         assert_eq!(map_places[0]["longitude"], -122.4);
-        assert_eq!(body(map(7).await.unwrap()).await, json!([]));
+        assert_eq!(body(map(7).await.unwrap()).await[0]["is_mine"], true);
     }
 
     #[actix_web::test]

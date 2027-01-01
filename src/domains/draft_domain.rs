@@ -41,7 +41,12 @@ impl DraftDomain {
         let mut conn = self.conn()?;
 
         conn.immediate_transaction(|conn| {
-            let draft = DraftService::create_draft_with_id(conn, new, document_id).map_err(
+            let mut payload = new.clone();
+            if payload.doc_type == "experiment" {
+                let owner = payload.submitted_by.unwrap_or_default();
+                crate::models::event_story::validate(conn, &mut payload.meta, None, document_id, payload.host_id, owner, owner)?;
+            }
+            let draft = DraftService::create_draft_with_id(conn, &payload, document_id).map_err(
                 |error| match error {
                     diesel::result::Error::DatabaseError(
                         diesel::result::DatabaseErrorKind::UniqueViolation,

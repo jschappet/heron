@@ -195,9 +195,65 @@ struct MapPlace {
     is_mine: bool,
     #[diesel(sql_type = Nullable<Text>)]
     story_key: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    story_type: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    event_id: Option<String>,
+    #[serde(skip)]
+    #[diesel(sql_type = Nullable<Text>)]
+    public_story: Option<String>,
+    #[serde(skip)]
+    #[diesel(sql_type = Nullable<Text>)]
+    byline: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
+    image_url: Option<String>,
+}
+
+// Story photos are standalone Markdown images, emitted by photoMarkdown.
+// Return only local default-size uploads. Never forward arbitrary image links,
+// the original file with camera metadata, or the story text in the map feed.
+fn map_photo(
+    story: &str,
+    site: &reqwest::Url,
+    prefix: &str,
+    aliases: &[crate::dev_sites::DevSite],
+) -> Option<String> {
+    story.lines().find_map(|line| {
+        let (_, destination) = line.trim().strip_prefix("![")?.split_once("](")?;
+        let raw = destination.strip_suffix(')')?.trim();
+        let raw = raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(raw);
+        let url = site.join(raw).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+            return None;
+        }
+        // Uploads use the request hostname. HostMiddleware maps development
+        // aliases to the canonical database host, which owns the same files.
+        let host = url.host_str()?;
+        let canonical = site.host_str()?;
+        if host != canonical && !crate::dev_sites::find_site(aliases, host)
+            .is_some_and(|alias| alias.api_host.eq_ignore_ascii_case(canonical))
+        {
+            return None;
+        }
+        let filename = url.path().rsplit('/').next()?;
+        let (id, ext) = filename.rsplit_once('.')?;
+        uuid::Uuid::parse_str(id).ok()?;
+        if !matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif") {
+            return None;
+        }
+        let local = super::uploads::upload_image_url(site.clone(), prefix, filename).ok()?;
+        let local = reqwest::Url::parse(&local).ok()?;
+        (url.path() == local.path()).then(|| local.path().to_owned())
+    })
+}
+
+#[derive(Deserialize)]
+pub(super) struct MapQuery {
+    story: Option<String>,
 }
 
 pub(super) async fn experiment_map(
+    query: web::Query<MapQuery>,
     data: web::Data<AppState>,
     auth: AuthContext,
     host: HostContext,
@@ -206,10 +262,10 @@ pub(super) async fn experiment_map(
     let mut conn = data.db_conn()?;
     // Use reviewed map coordinates or explicit public feed locations.
     // Never return the original workspace location or private location request.
-    let places = diesel::sql_query(
+    let mut places = diesel::sql_query(
         "WITH public_places AS (
             SELECT s.document_id AS id, s.title, s.experiment_id AS viewer_id,
-                snapshot.submitted_by AS owner_id, NULL AS story_key,
+                snapshot.submitted_by AS owner_id, NULL AS story_key, NULL AS event_id, s.body AS public_story, NULL AS byline,
                 json_extract(snapshot.meta, '$.feed_location.latitude') AS latitude,
                 json_extract(snapshot.meta, '$.feed_location.longitude') AS longitude, NULL AS location_precision
             FROM experiment_view_sections s
@@ -224,7 +280,8 @@ pub(super) async fn experiment_map(
                 AND s.doc_type='story' AND s.audience='public'
             UNION ALL
             SELECT d.document_id, snapshot.title, NULL, snapshot.submitted_by,
-                json_extract(snapshot.meta, '$.experiment_id'),
+                json_extract(snapshot.meta, '$.experiment_id'), json_extract(snapshot.meta, '$.event_id'),
+                COALESCE(json_extract(snapshot.meta, '$.story_markdown'), snapshot.body_md), snapshot.author,
                 json_extract(snapshot.meta, '$.latitude'), json_extract(snapshot.meta, '$.longitude'),
                 json_extract(snapshot.meta, '$.location_precision')
             FROM draft_documents d
@@ -235,18 +292,51 @@ pub(super) async fn experiment_map(
             WHERE head.host_id=? AND head.status!='deleted'
                 AND snapshot.doc_type='experiment' AND json_extract(snapshot.meta, '$.journey_version')=1
         )
-        SELECT id, title, viewer_id, CAST(latitude AS REAL) AS latitude, CAST(longitude AS REAL) AS longitude, location_precision,
+        SELECT id, title, viewer_id, event_id, public_story, byline, NULL AS image_url, CAST(latitude AS REAL) AS latitude, CAST(longitude AS REAL) AS longitude, location_precision,
+            CASE
+                WHEN story_key GLOB 'raft-story-enter-*-storming-the-sound' THEN 'spot'
+                WHEN story_key GLOB 'raft-story-enter-*-storming-the-sound-attention' THEN 'attention'
+                WHEN story_key GLOB 'raft-story-enter-*-storming-the-sound-experience' THEN 'experience'
+            END AS story_type,
             owner_id=? AS is_mine, CASE WHEN owner_id=? THEN story_key END AS story_key
         FROM public_places
         WHERE typeof(latitude) IN ('integer','real') AND latitude BETWEEN -90 AND 90
             AND typeof(longitude) IN ('integer','real') AND longitude BETWEEN -180 AND 180
+            AND (?5 IS NULL OR id=?5)
         ORDER BY title, id",
     )
     .bind::<Integer, _>(host.0.id)
     .bind::<Integer, _>(host.0.id)
     .bind::<Integer, _>(auth.user_id)
     .bind::<Integer, _>(auth.user_id)
+    .bind::<Nullable<Text>, _>(query.story.as_deref())
     .load::<MapPlace>(&mut conn)?;
+    drop(conn);
+    // A reader can only open the same reviewed snapshot eligible for this map.
+    if query.story.is_some() {
+        let place = places.first().ok_or_else(|| AppError::NotFound("Story unavailable".into()))?;
+        let body = place.public_story.as_deref().unwrap_or_default();
+        let mut images = Vec::new();
+        if let Ok(site) = reqwest::Url::parse(&host.0.base_url) {
+            let aliases = data.settings.active_dev_sites();
+            for line in body.lines() {
+                if let Some(path) = map_photo(line, &site, &data.settings.web_config.image_site_path, &aliases) {
+                    if !images.contains(&path) { images.push(path); }
+                }
+            }
+        }
+        return Ok(HttpResponse::Ok().insert_header(("Cache-Control", "private, no-store")).json(
+            serde_json::json!({"id":place.id,"title":place.title,"author":place.byline,
+                "body":body,"images":images})
+        ));
+    }
+    if let Ok(site) = reqwest::Url::parse(&host.0.base_url) {
+        let aliases = data.settings.active_dev_sites();
+        for place in &mut places {
+            place.image_url = place.public_story.take().and_then(|story|
+                map_photo(&story, &site, &data.settings.web_config.image_site_path, &aliases));
+        }
+    }
     Ok(HttpResponse::Ok().insert_header(("Cache-Control", "private, no-store")).json(places))
 }
 
@@ -267,4 +357,42 @@ pub fn configure(cfg: &mut web::ServiceConfig, path: &RoutePath) {
         experiment_map,
         MemberRole::Member,
     ));
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    #[test]
+    fn preview_accepts_only_aliases_of_the_current_site() {
+        let site = reqwest::Url::parse("https://my.regenerateskagit.org").unwrap();
+        let mut alias = crate::dev_sites::DevSite {
+            hostname: "mydev.regenerateskagit.org".into(),
+            api_host: "my.regenerateskagit.org".into(),
+            root: Default::default(),
+        };
+        let prefix = "./webroot/assets/images/uploads";
+        let path = format!("/assets/images/uploads/{}.jpeg", uuid::Uuid::new_v4());
+        for scheme in ["http", "https"] {
+            let story = format!("A walk.\n\n![River](<{scheme}://mydev.regenerateskagit.org{path}>)");
+            assert_eq!(map_photo(&story, &site, prefix, &[]), None);
+            assert_eq!(map_photo(&story, &site, prefix, std::slice::from_ref(&alias)), Some(path.clone()));
+        }
+        alias.api_host = "another.site".into();
+        let story = format!("![River](<https://mydev.regenerateskagit.org{path}>)");
+        assert_eq!(map_photo(&story, &site, prefix, &[alias]), None);
+    }
+
+    #[test]
+    fn preview_uses_first_local_photo_only() {
+        let site = reqwest::Url::parse("https://site.test/").unwrap();
+        let prefix = "./webroot/images";
+        let id = uuid::Uuid::new_v4();
+        let path = format!("/images/{id}.jpg");
+        let rejected = format!("![external](https://other.test{path})\n![original](/images/{id}_full.jpg)");
+        assert_eq!(map_photo(&rejected, &site, prefix, &[]), None);
+        let story = format!("{rejected}\n![Beach](<https://site.test{path}>)\n![Second](/images/{id}.png)");
+        assert_eq!(map_photo(&story, &site, prefix, &[]), Some(path));
+        assert_eq!(map_photo("No photo", &site, prefix, &[]), None);
+    }
 }

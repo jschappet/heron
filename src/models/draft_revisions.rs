@@ -303,6 +303,47 @@ mod tests {
     }
 
     #[test]
+    fn event_story_requires_owned_work_set_and_canonical_publication() {
+        use crate::models::event_story::validate;
+        use serde_json::json;
+        let mut c = database();
+        let workspace = "52c12800-8162-4d00-a814-bb5c62112704";
+        let publication = uuid::Uuid::parse_str("8b4d7d97-1e32-5b66-a863-8d334560a2e9").unwrap();
+        let key = format!("raft-story-enter-{workspace}-storming-the-sound");
+        let tree = json!({"commits":[{"id":"storming-the-sound","eventId":"storming-the-sound-01"}]});
+        let p: NewDraft = serde_json::from_value(json!({"doc_type":"enter_workspace",
+            "title":"Private","body_md":"","submitted_by":7,"host_id":1,"details":tree.to_string()})).unwrap();
+        DraftService::create_draft_with_id(&mut c, &p, Some(workspace.parse().unwrap())).unwrap();
+        let mut copy: NewDraft = serde_json::from_value(json!({"doc_type":"experiment",
+            "title":"River","author":"Anonymous","body_md":"Birds","submitted_by":7,"host_id":1,
+            "meta":{"experiment_id":key,"event_id":"spoofed","journey_version":1}})).unwrap();
+        for (host,owner,actor,id) in [(2,7,7,publication),(1,8,8,publication),
+            (1,7,8,publication),(1,7,7,uuid::Uuid::new_v4())] {
+            assert!(validate(&mut c,&mut copy.meta,None,Some(id),host,owner,actor).is_err());
+        }
+        validate(&mut c,&mut copy.meta,None,Some(publication),1,7,7).unwrap();
+        let fields = &copy.meta.as_ref().unwrap().0;
+        assert_eq!(fields["event_id"],"storming-the-sound-01");
+        assert_eq!(fields["source_workspace_id"],workspace);
+        assert_eq!(fields["work_set_id"],"storming-the-sound");
+        assert!(fields["source_workspace_revision_id"].is_string());
+        let saved = DraftService::create_draft_with_id(&mut c,&copy,Some(publication)).unwrap();
+        assert!(DraftService::create_draft_with_id(&mut c,&copy,Some(publication)).is_err());
+        validate(&mut c,&mut copy.meta,Some(&saved),None,1,7,7).unwrap();
+        assert!(validate(&mut c,&mut None,Some(&saved),None,1,7,7).is_err());
+        let legacy = DraftService::create_draft(&mut c,&copy).unwrap();
+        assert!(matches!(validate(&mut c,&mut copy.meta,Some(&saved),None,1,7,7),
+            Err(crate::errors::app_error::AppError::Conflict(_))));
+        change(&mut c,legacy.id,Some(7),"delete",|p| p.status=Some("deleted".into())).unwrap();
+        validate(&mut c,&mut copy.meta,Some(&saved),None,1,7,7).unwrap();
+        let source = document_head(&mut c,workspace).unwrap();
+        change(&mut c,source,Some(7),"edit",|p| {
+            p.details=Some(json!({"commits":[{"id":"storming-the-sound-attention"}]}).to_string());
+        }).unwrap();
+        assert!(validate(&mut c,&mut copy.meta,Some(&saved),None,1,7,7).is_err());
+    }
+
+    #[test]
     fn client_identity_is_preserved_and_duplicates_roll_back() {
         let mut c = database();
         let document = uuid::Uuid::new_v4();
